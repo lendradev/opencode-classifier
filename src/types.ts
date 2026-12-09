@@ -1,20 +1,9 @@
 export type Verdict = "allow" | "ask" | "deny"
 
-export interface RuleMatch {
-  id: string
-  verdict: Exclude<Verdict, "allow">
-  reason: string
-}
-
 export interface Classification {
   verdict: Verdict
   reason: string
   rule?: string
-}
-
-export interface CommandContext {
-  command: string
-  cwd?: string
 }
 
 export interface ClassifierOptions {

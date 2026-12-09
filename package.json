@@ -16,18 +16,20 @@
     "README.md"
   ],
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./server": "./dist/index.js"
   },
   "scripts": {
     "build": "bun build src/index.ts --target bun --outfile dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "node --test \"test/*.test.ts\""
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.5.0",
+    "@types/node": "22.18.12",
     "typescript": "5.9.3"
   },
   "peerDependencies": {
-    "opencode-ai": ">=2.5.0"
+    "@opencode/plugin": ">=2.5.0"
   }
 }

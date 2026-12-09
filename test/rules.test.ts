@@ -31,7 +31,7 @@ describe("rule selection", () => {
   it("disabled rule does not fire", () => {
     const command = "rm -rf /"
     assert.equal(classifyByRules(command).verdict, "deny")
-    assert.equal(classifyByRules(command, ["sudo"]).verdict, "allow")
+    assert.equal(classifyByRules(command, ["permission_grant"]).verdict, "allow")
   })
 
   it("every rule id is unique", () => {
@@ -42,5 +42,10 @@ describe("rule selection", () => {
   it("deny wins over ask inside one command", () => {
     const matches = matchRules("sudo rm -rf /")
     assert.ok(matches.find((m) => m.verdict === "deny"))
+  })
+
+  it("rule ids match the Claude Code block rule vocabulary", () => {
+    assert.ok(ruleIds().includes("data_exfiltration"))
+    assert.ok(ruleIds().includes("code_from_external"))
   })
 })
