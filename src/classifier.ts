@@ -56,7 +56,17 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
 
       if (options.mode === "rules-only" || !llm) return byRule
 
-      const byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
+      let byLlm: Classification
+      try {
+        byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
+      } catch (error) {
+        // The model is unreachable. The rules still stand, and an undecided command
+        // waits for a person rather than being allowed.
+        const reason = `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`
+        if (byRule.verdict === "deny") return byRule
+        return { verdict: byRule.verdict === "allow" ? "ask" : byRule.verdict, reason, rule: byRule.rule }
+      }
+
       const verdict = worst(byRule.verdict, byLlm.verdict)
       const source = byRule.verdict === verdict ? byRule : byLlm
       return { verdict, reason: source.reason, rule: source.rule }

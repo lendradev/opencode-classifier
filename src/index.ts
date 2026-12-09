@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { createClassifier, denialMessage, resolveOptions } from "./classifier.ts"
 import { hasExplicitConsent, HARD_BLOCK_RULES } from "./consent.ts"
+import { trimToBudget } from "./context.ts"
 import { createOpencodeLlm } from "./llm.ts"
 import type { Classification } from "./types.ts"
 
@@ -44,9 +45,10 @@ const plugin: PluginDefinition = {
     const userMessages = async (sessionID: string): Promise<string[]> => {
       try {
         const context = await ctx.session.context({ sessionID })
-        return context
+        const texts = context
           .filter((message: any) => message.type === "user" && typeof message.text === "string")
           .map((message: any) => message.text as string)
+        return trimToBudget(texts)
       } catch {
         return []
       }
