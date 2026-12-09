@@ -123,17 +123,17 @@ Aturan merangkai:
 
 | Item | Nilai |
 |---|---|
-| Bahasa / framework | `<isi>` |
-| Package manager | `<isi>` |
-| Install | `<isi>` |
-| Dev server | `<isi>` |
-| Build | `<isi>` |
-| Lint / type-check | `<isi>` |
-| Test | `<isi>` |
-| Database / layanan | `<isi>` |
-| Design tokens / komponen | `<isi, mis. src/styles/tokens.css>` |
-| Target platform / browser | `<isi>` |
-| Kepatuhan (GDPR, UU PDP, PCI, dll.) | `<isi atau "tidak ada">` |
+| Bahasa / framework | TypeScript (ESM), tanpa framework; target opencode v2.5.0 |
+| Package manager | bun (lockfile `bun.lock`) - npm juga bisa |
+| Install | `bun install` (dev deps: `@opencode-ai/plugin`, typescript) |
+| Dev server | tidak ada |
+| Build | `bun run build` (emit ke `dist/`); plugin dimuat dari source saat dev |
+| Lint / type-check | `bun run typecheck` (`tsc --noEmit`) |
+| Test | `bun test` (test runner bawaan bun) |
+| Database / layanan | tidak ada |
+| Design tokens / komponen | tidak ada (CLI plugin, tanpa UI) |
+| Target platform / browser | terminal; plugin opencode CLI + TUI |
+| Kepatuhan (GDPR, UU PDP, PCI, dll.) | tidak ada |
 
 Jika masih `<isi>` dan root project sudah berisi kode: simpulkan dari file konfigurasi, usulkan isian ke user, jangan mengubah file ini tanpa persetujuan.
 

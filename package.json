@@ -1,0 +1,33 @@
+{
+  "name": "opencode-classifier",
+  "version": "0.1.0",
+  "description": "Opencode plugin that classifies shell commands before execution and blocks dangerous ones",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "security",
+    "classifier",
+    "safety"
+  ],
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "bun build src/index.ts --target bun --outfile dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "1.19.6",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "opencode-ai": ">=2.5.0"
+  }
+}
