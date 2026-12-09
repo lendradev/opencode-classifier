@@ -23,6 +23,11 @@ async function setup(options: Record<string, any> = {}) {
         hooks.permission.push(callback)
       },
     },
+    experimental: {
+      generate: {
+        text: async () => ({ text: "<block>no</block>" }),
+      },
+    },
   }
   await plugin.setup(ctx as never)
   return hooks

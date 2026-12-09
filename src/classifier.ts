@@ -7,8 +7,6 @@ export interface ResolvedOptions {
   mode: "off" | "rules-only" | "rules+llm"
   rules?: string[]
   model?: string
-  baseURL?: string
-  apiKey?: string
 }
 
 export function resolveOptions(options: Record<string, any> | undefined): ResolvedOptions {
@@ -19,8 +17,6 @@ export function resolveOptions(options: Record<string, any> | undefined): Resolv
     mode,
     rules: Array.isArray(raw.rules) ? raw.rules : undefined,
     model: typeof llm.model === "string" ? llm.model : undefined,
-    baseURL: typeof llm.baseURL === "string" ? llm.baseURL : undefined,
-    apiKey: typeof llm.apiKey === "string" ? llm.apiKey : undefined,
   }
 }
 
@@ -60,11 +56,9 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
       if (options.mode === "rules-only" || !llm) return byRule
 
       const byLlm = await llm.classify(input.command, input.cwd)
-      return {
-        verdict: worst(byRule.verdict, byLlm.verdict),
-        reason: byRule.verdict === worst(byRule.verdict, byLlm.verdict) ? byRule.reason : byLlm.reason,
-        rule: byRule.rule ?? byLlm.rule,
-      }
+      const verdict = worst(byRule.verdict, byLlm.verdict)
+      const source = byRule.verdict === verdict ? byRule : byLlm
+      return { verdict, reason: source.reason, rule: source.rule }
     },
   }
 }

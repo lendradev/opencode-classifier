@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { createClassifier, denialMessage, resolveOptions } from "./classifier.ts"
-import { createHttpLlm } from "./llm.ts"
+import { createOpencodeLlm } from "./llm.ts"
 import type { Classification } from "./types.ts"
 
 type PluginDefinition = Plugin.Plugin
@@ -12,7 +12,7 @@ function readCommand(input: unknown): { command: string; cwd?: string } | undefi
   const record = input as Record<string, unknown>
   const command = record.command
   if (typeof command !== "string" || command.length === 0) return undefined
-  const cwd = typeof record.cwd === "string" ? record.cwd : undefined
+  const cwd = typeof record.workdir === "string" ? record.workdir : undefined
   return { command, cwd }
 }
 
@@ -26,8 +26,8 @@ const plugin: PluginDefinition = {
     if (options.mode === "off") return
 
     const llm =
-      options.mode === "rules+llm" && options.model && options.baseURL && options.apiKey
-        ? createHttpLlm({ model: options.model, baseURL: options.baseURL, apiKey: options.apiKey })
+      options.mode === "rules+llm"
+        ? createOpencodeLlm((input) => ctx.experimental.generate.text(input), options.model)
         : undefined
 
     const classifier = createClassifier(options, llm)

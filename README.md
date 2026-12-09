@@ -41,7 +41,10 @@ Or add it to `opencode.json`:
     {
       "package": "opencode-classifier",
       "options": {
-        "mode": "rules-only"
+        "mode": "rules+llm",
+        "llm": {
+          "model": "anthropic/claude-sonnet-5#medium"
+        }
       }
     }
   ]
@@ -52,9 +55,17 @@ Or add it to `opencode.json`:
 |---|---|---|
 | `mode` | `"rules-only"` | `"off"`, `"rules-only"`, or `"rules+llm"`. |
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
-| `llm.model` | - | Model id for the LLM classifier, e.g. `anthropic/claude-sonnet-5`. |
-| `llm.baseURL` | - | OpenAI-compatible base URL. |
-| `llm.apiKey` | - | API key for that endpoint. |
+| `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
+
+The model reference is the same one opencode uses: `provider/model` picks the
+model, and `#variant` picks the reasoning effort. Opencode's effort variants are
+`low`, `medium`, and `high` (`packages/core/src/variant.ts:43` in opencode
+v2.5.0), so `anthropic/claude-sonnet-5#medium` asks that model to think at
+medium effort.
+
+Pick a model that supports a medium reasoning level, follows instructions
+closely, and is dependable. Any model opencode can reach works, including a
+local one.
 
 ### rules-only
 
@@ -63,10 +74,10 @@ command, matched per segment of a pipeline.
 
 ### rules+llm
 
-Adds a model in the loop. The system prompt is ported from Claude Code's auto mode
-classifier: HARD BLOCK rules cross a security boundary, SOFT BLOCK rules are
-destructive mistakes that explicit user intent can clear. The model answers with
-`<block>yes</block>` or `<block>no</block>`.
+Adds a model in the loop, on top of the rules. The system prompt is ported from
+Claude Code's auto mode classifier: HARD BLOCK rules cross a security boundary,
+SOFT BLOCK rules are destructive mistakes that explicit user intent can clear.
+The model answers with `<block>yes</block>` or `<block>no</block>`.
 
 The stricter verdict wins: a rule denial is never overridden by an LLM allow.
 

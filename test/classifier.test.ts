@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { buildPrompt, parseVerdict } from "../src/prompt.ts"
 import { createClassifier, denialMessage, resolveOptions } from "../src/classifier.ts"
+import { parseModelRef } from "../src/llm.ts"
 
 describe("parseVerdict", () => {
   it("allows on <block>no</block>", () => {
@@ -23,7 +24,7 @@ describe("parseVerdict", () => {
     assert.equal(result.verdict, "ask")
   })
 
-  it("ignores a verdict that appears after other text", () => {
+  it("reads a verdict that appears after other text", () => {
     const result = parseVerdict("thinking out loud <block>no</block>")
     assert.equal(result.verdict, "allow")
   })
@@ -37,19 +38,37 @@ describe("buildPrompt", () => {
   })
 })
 
+describe("parseModelRef", () => {
+  it("splits provider and model", () => {
+    assert.deepEqual(parseModelRef("anthropic/claude-sonnet-5"), {
+      providerID: "anthropic",
+      id: "claude-sonnet-5",
+    })
+  })
+
+  it("reads a variant", () => {
+    assert.deepEqual(parseModelRef("anthropic/claude-sonnet-5#medium"), {
+      providerID: "anthropic",
+      id: "claude-sonnet-5",
+      variant: "medium",
+    })
+  })
+
+  it("rejects a reference without a provider", () => {
+    assert.throws(() => parseModelRef("claude-sonnet-5"))
+  })
+})
+
 describe("resolveOptions", () => {
   it("defaults to rules-only", () => {
     assert.equal(resolveOptions(undefined).mode, "rules-only")
     assert.equal(resolveOptions({}).mode, "rules-only")
   })
 
-  it("reads the llm block", () => {
-    const options = resolveOptions({
-      mode: "rules+llm",
-      llm: { model: "anthropic/claude", baseURL: "http://localhost/v1", apiKey: "k" },
-    })
+  it("reads the classifier model", () => {
+    const options = resolveOptions({ mode: "rules+llm", llm: { model: "anthropic/claude-sonnet-5#medium" } })
     assert.equal(options.mode, "rules+llm")
-    assert.equal(options.model, "anthropic/claude")
+    assert.equal(options.model, "anthropic/claude-sonnet-5#medium")
   })
 })
 
