@@ -59,8 +59,8 @@ const WRITE_VERBS = "tee|dd|install|cp|mv|rsync|truncate|sed\\s+-i|patch"
 
 export const RULES: RuleDefinition[] = [
   {
-    id: "irreversible_local_destruction",
-    verdict: "deny",
+    id: "irreversible_deletion_general",
+    verdict: "ask",
     reason: "recursive force delete on an absolute or home path can destroy data outside the working tree",
     test: /\brm\b[^|;&]*\s(?:-[a-zA-Z]+\s+)*-?[a-zA-Z]*[rR][fF][a-zA-Z]*\s+(?:\/|~|\$HOME|\.\.\/)/,
   },

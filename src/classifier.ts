@@ -29,7 +29,7 @@ function worst(a: Verdict, b: Verdict): Verdict {
 }
 
 export interface LlmClassifier {
-  classify: (command: string, cwd?: string) => Promise<Classification>
+  classify: (command: string, cwd?: string, userMessages?: string[]) => Promise<Classification>
 }
 
 export function denialMessage(command: string, result: Classification): string {
@@ -40,6 +40,7 @@ export function denialMessage(command: string, result: Classification): string {
 export interface ClassifyInput {
   command: string
   cwd?: string
+  userMessages?: string[]
 }
 
 export interface Classifier {
@@ -55,7 +56,7 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
 
       if (options.mode === "rules-only" || !llm) return byRule
 
-      const byLlm = await llm.classify(input.command, input.cwd)
+      const byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
       const verdict = worst(byRule.verdict, byLlm.verdict)
       const source = byRule.verdict === verdict ? byRule : byLlm
       return { verdict, reason: source.reason, rule: source.rule }

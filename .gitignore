@@ -19,3 +19,6 @@ target/
 .DS_Store
 *.log
 .idea/
+
+# Memory lokal (jangan di-commit)
+.aimem/

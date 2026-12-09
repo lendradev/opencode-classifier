@@ -31,9 +31,9 @@ export function createOpencodeLlm(generate: GenerateText, model?: string): LlmCl
   const ref = model ? parseModelRef(model) : undefined
 
   return {
-    async classify(command: string, cwd?: string): Promise<Classification> {
+    async classify(command: string, cwd?: string, userMessages?: string[]): Promise<Classification> {
       const result = await generate({
-        prompt: `${SYSTEM_PROMPT}\n\n${buildPrompt(command, cwd)}`,
+        prompt: `${SYSTEM_PROMPT}\n\n${buildPrompt(command, cwd, userMessages)}`,
         ...(ref ? { model: ref } : {}),
       })
       return parseVerdict(result.text)
