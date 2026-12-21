@@ -1,8 +1,12 @@
 import type { Plugin } from "@opencode/plugin"
 import { createClassifier, denialMessage, resolveOptions } from "./classifier.ts"
-import { hasExplicitConsent, HARD_BLOCK_RULES } from "./consent.ts"
+import { hardBlockNames, hasExplicitConsent } from "./consent.ts"
 import { trimToBudget } from "./context.ts"
 import { createOpencodeLlm } from "./llm.ts"
+import { buildRuleset } from "./automode/permissions.ts"
+import { createCache } from "./cache.ts"
+import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
+import { collectUserMessages } from "./transcript.ts"
 import type { Classification } from "./types.ts"
 
 type PluginDefinition = Plugin.Plugin
@@ -30,25 +34,60 @@ const plugin: PluginDefinition = {
   async setup(ctx) {
     const options = resolveOptions(ctx.options)
 
+    // The permission rules the user configured. They are opencode's own ruleset,
+    // so they apply to every tool, not only to the shell.
+    const rules = buildRuleset((ctx.options as any)?.permissions ?? {})
+    if (rules.length > 0) {
+      ctx.agent.transform((editor: any) => {
+        for (const agent of editor.list()) {
+          agent.permissions.push(...rules)
+        }
+      })
+    }
+
     if (options.mode === "off") return
+
+    // The classifier's memory of what it already judged. A repeated command
+    // in the same context costs no model call at all.
+    const semantic = createCache((ctx.options as any)?.cache?.limit)
 
     const llm =
       options.mode === "rules+llm"
-        ? createOpencodeLlm((input) => ctx.experimental.generate.text(input), options.model)
+        ? createOpencodeLlm((input) => ctx.experimental.generate.text(input), options.model, options.autoMode, semantic)
         : undefined
 
     const classifier = createClassifier(options, llm)
 
+    // The rules user intent cannot clear. The list comes from the hard deny
+    // section, so a rule the user moves out of it becomes clearable.
+    const hardBlock = hardBlockNames(options.autoMode.hard_deny)
+
+    // Auto mode is on when the user asked for it. In auto mode a command the
+    // classifier cleared runs without a prompt, and a command it could not
+    // settle goes to the person.
+    const autoMode = (ctx.options as any)?.autoModeEnabled === true || options.mode === "rules+llm"
+
     // Both hooks see the same command; the second one reuses the first one's verdict.
+    //
+    // **The cache is per session.** A command blocked in one session says
+    // nothing about the next one, and consent given in one session must not
+    // leak into another.
     const cache = new Map<string, Classification>()
+
+    /**
+     * The commands the user declined in this session.
+     *
+     * **A denial is not a verdict about the command.** The user may have
+     * declined it because the time was wrong, and asked for it again later.
+     * A command that was declined is re-judged the next time it appears, so
+     * the second attempt is not blocked by the first one.
+     */
+    const declined = new Set<string>()
 
     const userMessages = async (sessionID: string): Promise<string[]> => {
       try {
         const context = await ctx.session.context({ sessionID })
-        const texts = context
-          .filter((message: any) => message.type === "user" && typeof message.text === "string")
-          .map((message: any) => message.text as string)
-        return trimToBudget(texts)
+        return trimToBudget(collectUserMessages(context))
       } catch {
         return []
       }
@@ -58,10 +97,11 @@ const plugin: PluginDefinition = {
       command: string,
       cwd: string | undefined,
       sessionID: string | undefined,
+      bypassCache = false,
     ): Promise<Classification> => {
-      const key = `${cwd ?? ""}\u0000${command}`
+      const key = `${sessionID ?? ""}\u0000${cwd ?? ""}\u0000${command}`
       const cached = cache.get(key)
-      if (cached) return cached
+      if (cached && !bypassCache) return cached
 
       let result: Classification
       try {
@@ -77,10 +117,14 @@ const plugin: PluginDefinition = {
 
       // A command the user explicitly asked for is not blocked, unless it crosses a
       // security boundary that no user intent can authorize.
-      if (result.verdict !== "allow" && result.rule && !HARD_BLOCK_RULES.has(result.rule)) {
+      if (result.verdict !== "allow" && result.rule && !hardBlock.has(result.rule)) {
         const messages = sessionID ? await userMessages(sessionID) : undefined
         if (hasExplicitConsent(command, messages)) {
-          result = { verdict: "allow", reason: "the user asked for this command" }
+          // **Consent is not a silent allow.** The user asked for the command in
+          // words, but the classifier still reads it as dangerous. The person
+          // gets the last word, because a text in the transcript is not the
+          // same as a person watching the command run.
+          result = { verdict: "ask", reason: `the user asked for this command: ${result.reason}`, rule: result.rule }
         }
       }
 
@@ -89,30 +133,103 @@ const plugin: PluginDefinition = {
     }
 
     await ctx.tool.hook("execute.before", async (event) => {
-      if (!SHELL_TOOLS.has(event.tool)) return
-      const parsed = readCommand(event.input)
-      if (!parsed) return
+      if (SHELL_TOOLS.has(event.tool)) {
+        const parsed = readCommand(event.input)
+        if (!parsed) return
+        const result = await classify(parsed.command, parsed.cwd, event.sessionID)
+        if (result.verdict === "deny") {
+          throw new Error(denialMessage(parsed.command, result))
+        }
+        return
+      }
 
-      const result = await classify(parsed.command, parsed.cwd, event.sessionID)
-      if (result.verdict === "deny") {
-        throw new Error(denialMessage(parsed.command, result))
+      // **The content of a write is judged here.** The permission request
+      // carries the path but not the text, so a private key written into an
+      // ordinary file is only visible at the tool call.
+      const content = readContent(event.input)
+      const contentIssue = contentConcern(content)
+      if (contentIssue) {
+        throw new Error(
+          `opencode-classifier wants approval (${contentIssue.rule}): ${contentIssue.reason}. Path: ${readPath(event.input) ?? "unknown"}`,
+        )
       }
     })
 
     await ctx.permission.hook("evaluate", async (event) => {
+      // **A file that holds something is a question, not a denial.** The user
+      // may have meant it, and the plugin cannot know. Reading a credential
+      // file, or writing one, goes to the person.
+      if (event.action === "read" || event.action === "edit") {
+        for (const resource of event.resources ?? []) {
+          const concern = classifyFileOperation({ action: event.action, path: resource })
+          if (!concern) continue
+          event.effect = "ask"
+          event.message = `opencode-classifier wants approval (${concern.rule}): ${concern.reason}`
+          return
+        }
+        return
+      }
+
       if (event.action !== "shell") return
       const command = event.resources.join(" | ")
       if (!command) return
 
-      const result = await classify(command, undefined, event.sessionID)
+      // **A command the user declined is judged again.** The first decline may
+      // have been about the timing, and the user may come back to it later.
+      const key = `${event.sessionID ?? ""}\u0000${command}`
+      const wasDeclined = declined.has(key)
+      if (wasDeclined) {
+        declined.delete(key)
+        cache.delete(`${event.sessionID ?? ""}\u0000\u0000${command}`)
+      }
+
+      const result = await classify(command, undefined, event.sessionID, wasDeclined)
       if (result.verdict === "deny") {
         event.effect = "deny"
         event.message = denialMessage(command, result)
       } else if (result.verdict === "ask") {
+        // The classifier could not settle it, so the person decides. This is the
+        // point of the third verdict: an uncertain call becomes a question, not
+        // a silent run.
         event.effect = "ask"
         event.message = `opencode-classifier wants approval: ${result.reason}`
+      } else if (autoMode) {
+        // Auto mode: a command the classifier cleared runs without a prompt.
+        // A deny the user configured still wins - opencode evaluates those
+        // before this hook runs.
+        event.effect = "allow"
       }
     })
+
+    /**
+     * The commands the user declined, so the next attempt is judged again.
+     *
+     * **The record is per session.** A decline in one session is not a fact
+     * about the command in another one.
+     */
+    try {
+      // A decline arrives as an event, not as a hook. The reply hook does not
+      // exist, so the event stream is where the plugin learns that the user
+      // turned a command down.
+      const stream = ctx.event.subscribe({ type: "permission.replied" } as any)
+      void (async () => {
+        for await (const event of stream as AsyncIterable<any>) {
+          const reply = event?.properties?.reply ?? event?.reply
+          if (reply !== "reject") continue
+          const sessionID = event?.properties?.sessionID ?? event?.sessionID
+          const request = event?.properties?.request ?? event?.request
+          const resources = request?.resources ?? event?.resources
+          if (!Array.isArray(resources)) continue
+          const command = resources.join(" | ")
+          if (!command) continue
+          declined.add(`${sessionID ?? ""}\u0000${command}`)
+          cache.delete(`${sessionID ?? ""}\u0000\u0000${command}`)
+        }
+      })()
+    } catch {
+      // A host without the event stream still classifies; it just cannot tell
+      // that a command was declined, so the command keeps its first verdict.
+    }
   },
 }
 

@@ -1,4 +1,5 @@
 import { classifyByRules, matchRules, ruleIds } from "./rules.ts"
+import { resolveAutoMode, type ResolvedAutoMode } from "./automode/sections.ts"
 import type { Classification, Verdict } from "./types.ts"
 
 export const DEFAULT_RULES = ruleIds()
@@ -7,6 +8,7 @@ export interface ResolvedOptions {
   mode: "off" | "rules-only" | "rules+llm"
   rules?: string[]
   model?: string
+  autoMode: ResolvedAutoMode
 }
 
 export function resolveOptions(options: Record<string, any> | undefined): ResolvedOptions {
@@ -17,6 +19,7 @@ export function resolveOptions(options: Record<string, any> | undefined): Resolv
     mode,
     rules: Array.isArray(raw.rules) ? raw.rules : undefined,
     model: typeof llm.model === "string" ? llm.model : undefined,
+    autoMode: resolveAutoMode(raw),
   }
 }
 
@@ -56,6 +59,13 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
 
       if (options.mode === "rules-only" || !llm) return byRule
 
+      // **A rule that already denies ends it.** The deterministic rules are
+      // exact, so the model has nothing to add, and asking it anyway spends
+      // the whole rule set on a question that is already answered. This is
+      // where most of the token budget goes, and much of it goes on commands
+      // the rules caught by themselves.
+      if (byRule.verdict === "deny") return byRule
+
       let byLlm: Classification
       try {
         byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
@@ -63,7 +73,6 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
         // The model is unreachable. The rules still stand, and an undecided command
         // waits for a person rather than being allowed.
         const reason = `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`
-        if (byRule.verdict === "deny") return byRule
         return { verdict: byRule.verdict === "allow" ? "ask" : byRule.verdict, reason, rule: byRule.rule }
       }
 

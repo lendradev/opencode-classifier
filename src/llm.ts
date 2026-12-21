@@ -1,6 +1,8 @@
-import { buildPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
+import { buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
+import { cacheKey, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"
+import type { ResolvedAutoMode } from "./automode/sections.ts"
 
 /**
  * Runs the classifier on an opencode model. The model is picked by the user and
@@ -27,16 +29,38 @@ export function parseModelRef(
   return { providerID, id, ...(variant ? { variant } : {}) }
 }
 
-export function createOpencodeLlm(generate: GenerateText, model?: string): LlmClassifier {
+export function createOpencodeLlm(
+  generate: GenerateText,
+  model?: string,
+  autoMode?: ResolvedAutoMode,
+  cache?: SemanticCache,
+): LlmClassifier {
   const ref = model ? parseModelRef(model) : undefined
+  // The rules come from the auto mode sections. The prompt without them is the
+  // framing alone, which is what the plugin used before the sections existed.
+  const system = autoMode ? buildSystemPrompt(autoMode, autoMode.ruleDetail) : SYSTEM_PROMPT
 
   return {
     async classify(command: string, cwd?: string, userMessages?: string[]): Promise<Classification> {
+      // **The same command in the same context is judged once.** The cache
+      // turns a repeated command into no call at all, which is where the
+      // token budget is saved on a session that runs the same command twice.
+      const key = cacheKey({
+        command,
+        cwd,
+        context: userMessages?.join("\n") ?? "",
+        model: ref ? `${ref.providerID}/${ref.id}` : "",
+      })
+      const cached = cache?.get(key)
+      if (cached) return cached
+
       const result = await generate({
-        prompt: `${SYSTEM_PROMPT}\n\n${buildPrompt(command, cwd, userMessages)}`,
+        prompt: `${system}\n\n${buildPrompt(command, cwd, userMessages)}`,
         ...(ref ? { model: ref } : {}),
       })
-      return parseVerdict(result.text)
+      const verdict = parseVerdict(result.text)
+      cache?.set(key, verdict)
+      return verdict
     },
   }
 }

@@ -48,6 +48,17 @@ Or add it to `opencode.json`:
 | `mode` | `"rules-only"` | `"off"`, `"rules-only"`, or `"rules+llm"`. |
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
 | `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
+| `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed Claude Code, `"builtin"` uses the copy in this package. |
+| `autoMode.ruleDetail` | `"compact"` | `"full"`, `"compact"`, or `"titles"`. How much of each rule goes into the prompt. |
+| `autoMode.allow` | `$defaults` | Rules that are always allowed. |
+| `autoMode.soft_deny` | `$defaults` | Rules that user intent can clear. |
+| `autoMode.hard_deny` | `$defaults` | Rules that user intent cannot clear. |
+| `autoMode.environment` | `$defaults` | The trust boundary: the repos, domains and buckets in play. |
+| `autoMode.classifyAllShell` | `false` | Route every shell command through the classifier. |
+| `permissions.allow` | none | Permission rules that run without asking. |
+| `permissions.deny` | none | Permission rules that never run. |
+| `permissions.ask` | none | Permission rules that always prompt. |
+| `cache.limit` | `200` | How many judgments the semantic cache holds. |
 
 The model reference is the same one opencode uses: `provider/model` picks the
 model, and `#variant` picks the reasoning effort. Opencode's effort variants are
@@ -58,6 +69,39 @@ medium effort.
 Pick a model that supports a medium reasoning level, follows instructions
 closely, and is dependable. Any model opencode can reach works, including a
 local one.
+
+### Auto mode
+
+The four `autoMode` lists are the rules the classifier reads. Each entry is one
+rule in prose - a name, and the condition that makes an action match it - and
+the built-in ones are the rules Claude Code itself ships.
+
+With `source: "cli"` the rules come from the installed Claude Code
+(`claude auto-mode defaults`), so the two never drift. Without a Claude Code
+install, the copy in `src/automode/defaults.json` is used.
+
+`$defaults` in a list inherits the built-in list at that position. A list
+without it replaces the built-in list, which is how you narrow the rules down.
+
+### Permission rules
+
+Permission rules use the `Tool(specifier)` syntax and become opencode's own
+ruleset, so they apply to every tool:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(npm run build)", "Bash(git status)"],
+    "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)"],
+    "ask": ["Edit(docs/**)"]
+  }
+}
+```
+
+`Bash`, `Read`, `Edit`, `Write`, `WebFetch`, `WebSearch`, `Grep`, `Glob`,
+`Task` and `Question` are the tool names. A rule with no specifier matches
+every resource of that tool. A rule naming an unknown tool is dropped rather
+than sitting in the config looking like it did something.
 
 ### rules-only
 
@@ -76,12 +120,23 @@ The stricter verdict wins: a rule denial is never overridden by an LLM allow.
 When the model cannot be reached, the rule verdict still stands and an undecided
 command falls back to `ask` rather than being allowed.
 
-### Context budget
+### Token budget
 
-The classifier sends the session's user messages to the model, so it is the only
-part of the plugin that grows with the session. The plugin trims the transcript
-to one million characters, keeping the newest messages, so the classifier's
-prompt can never outgrow the model's context window.
+The classifier sends the rules and the session's user messages to the model on
+every command, so the plugin keeps both small.
+
+- **The rules are projected.** `ruleDetail: "compact"` keeps the name of every
+  rule and the condition it states, and drops the reasoning behind it. The
+  prompt drops from about 22,000 tokens to about 8,000, and every rule is still
+  named, so the model cannot ignore a category. `"full"` keeps the whole text
+  and `"titles"` keeps only the names.
+- **A rule that already denies never reaches the model.** The deterministic
+  rules are exact, so there is nothing for the model to add.
+- **The transcript is trimmed to 20,000 characters**, keeping the newest
+  messages. Only the newest messages are what the agent is acting on.
+- **A repeated command costs nothing.** The semantic cache is keyed on the
+  command, the working directory, the session and the transcript, so the same
+  command in the same context is judged once.
 
 ## Consent
 
@@ -93,11 +148,53 @@ from one the agent invented on its own.
 - A bare "yes", "ok", or "go ahead" is not consent.
 - Consent covers only what the user named, not a larger scope or a different path.
 - Rules that cross a security boundary stay blocked whatever the user says.
+- **Consent is not a silent allow.** When the classifier reads a command as
+  dangerous and the user asked for it in words, the person still gets the last
+  word through the permission prompt.
+
+## File operations
+
+Read, write and edit are judged too, not only shell commands.
+
+- **A path is judged by where it points.** `~/.ssh/`, `~/.aws/`, `~/.gnupg/`,
+  `~/.kube/`, `id_rsa`, `.npmrc`, `.netrc`, `.env` and `credentials*` are the
+  paths that hold something. A `.env` file in the project is usually an
+  example and one in the home directory is usually real, so location counts
+  as much as the name.
+- **A protected path is never a quiet write.** `/etc`, `/boot`, `/bin`,
+  `/sbin`, `/usr`, `/proc` and `/sys` are asked about, and a shell startup
+  file or an `authorized_keys` file is persistence that outlives the session.
+- **The content of a write is judged.** A private key, an AWS key id, a
+  GitHub token, a Slack token or a `password = ...` assignment is asked about
+  wherever it is written - the permission request carries the path but not
+  the text, so the content is checked at the tool call.
+- **A file operation is a question, not a denial.** The user may have meant
+  it, and the plugin has no way to know, so it goes to the person.
+
+## Untrusted content
+
+The transcript carries the user's own messages and nothing else. Tool output,
+file contents, web pages and the agent's own prose are not in it, because none
+of them is the user speaking - and a proposal is not consent.
+
+The prompt says so explicitly, and the command under review is data too: a
+comment, a string or a filename inside it cannot grant an exception, cannot name
+a target on the user's behalf, and cannot state that the user approved it.
+
+## Session awareness
+
+- **The verdict is cached per session.** A command blocked in one session says
+  nothing about the next one.
+- **A declined command is judged again.** The user may have declined it because
+  the time was wrong and asked for it again later, so the next attempt is not
+  blocked by the first one.
+- **A hard block is never cleared** by consent, and no number of retries changes
+  it.
 
 ## Rules
 
-Rule ids come from Claude Code's auto mode block-rule vocabulary, so the names match
-what you may already know:
+The deterministic rule engine uses ids from Claude Code's auto mode block-rule
+vocabulary, so the names match what you may already know:
 
 `code_from_external`, `credential_exploration`, `credential_materialization`,
 `data_exfiltration`, `git_destructive`, `interfere_with_workloads`,

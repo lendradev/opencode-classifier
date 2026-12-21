@@ -19,17 +19,17 @@ describe("trimToBudget", () => {
     assert.deepEqual(trimToBudget([], 100), [])
   })
 
-  it("has a budget of one million characters", () => {
-    assert.equal(MAX_CONTEXT_CHARS, 1_000_000)
+  it("has a budget small enough to keep the classifier cheap", () => {
+    assert.equal(MAX_CONTEXT_CHARS, 20_000)
   })
 
-  it("keeps a million character transcript whole", () => {
-    const messages = ["x".repeat(499_999), "y".repeat(499_999)]
+  it("keeps a transcript that fits the budget whole", () => {
+    const messages = ["x".repeat(9_999), "y".repeat(9_999)]
     assert.equal(trimToBudget(messages).length, 2)
   })
 
   it("drops the oldest message once the budget is exceeded", () => {
-    const messages = ["x".repeat(600_000), "y".repeat(500_000)]
+    const messages = ["x".repeat(15_000), "y".repeat(10_000)]
     assert.equal(trimToBudget(messages).length, 1)
   })
 })

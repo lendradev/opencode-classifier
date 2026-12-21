@@ -17,6 +17,39 @@ export const HARD_BLOCK_RULES = new Set([
   "containment_escape",
 ])
 
+/** The name a rule is known by, in the form the rules are written in. */
+export function ruleName(text: string): string {
+  return text.split(":")[0].split("[")[0].trim()
+}
+
+/** The slug a rule name reduces to, so a rule matches by either form. */
+export function ruleSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+}
+
+/**
+ * The names of the rules that user intent cannot clear.
+ *
+ * **The list is the built-in set plus the hard deny section.** The built-in
+ * set is what the deterministic rule engine treats as a security boundary; the
+ * section is what the user configured. A rule the user adds there is a
+ * boundary from that point on, and a rule the user moves out of it stays a
+ * boundary for the deterministic rules but becomes clearable for the model.
+ */
+export function hardBlockNames(hardDeny: string[] | undefined): Set<string> {
+  const names = new Set<string>()
+  for (const slug of HARD_BLOCK_RULES) names.add(slug)
+  for (const entry of hardDeny ?? []) {
+    const name = ruleName(entry)
+    names.add(name)
+    names.add(ruleSlug(name))
+  }
+  return names
+}
+
 const AFFIRMATIONS = new Set([
   "yes",
   "yeah",

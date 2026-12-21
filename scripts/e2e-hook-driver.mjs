@@ -7,6 +7,9 @@ const hooks = { tool: [], permission: [] }
 
 const ctx = {
   options: JSON.parse(process.env.PLUGIN_OPTIONS ?? "{}"),
+  agent: {
+    transform: async (callback) => callback({ list: () => [] }),
+  },
   tool: {
     hook: async (_name, callback) => hooks.tool.push(callback),
   },

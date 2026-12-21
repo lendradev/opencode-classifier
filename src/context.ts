@@ -1,13 +1,18 @@
 import type { Classification } from "./types.ts"
 
 /**
- * The classifier sends the session's user messages to the model. The model can
- * take a 1M token context, but the plugin keeps its own budget so a long
- * session cannot outgrow the window and so the classifier's prompt stays cheap.
- * The classifier is the only part that grows with the session, so the budget
- * belongs here.
+ * The classifier sends the session's user messages to the model.
+ *
+ * **The budget is what makes the classifier affordable.** The rules already
+ * cost a fixed amount on every call, so the transcript is kept small: only
+ * the newest messages survive, and the oldest ones are dropped first. A
+ * million characters would be a quarter of a million tokens on every single
+ * command, which is the one part of the plugin that can grow without bound.
+ *
+ * The default fits about five thousand tokens. A session that needs more than
+ * that is a session where the newest messages are what matters anyway.
  */
-export const MAX_CONTEXT_CHARS = 1_000_000
+export const MAX_CONTEXT_CHARS = 20_000
 
 /**
  * Keeps the newest messages that fit the budget. The newest message is the one
