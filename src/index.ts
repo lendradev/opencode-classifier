@@ -52,7 +52,7 @@ const plugin: PluginDefinition = {
     const semantic = createCache((ctx.options as any)?.cache?.limit)
 
     const llm =
-      options.mode === "rules+llm"
+      options.mode === "rules+llm" || options.mode === "llm"
         ? createOpencodeLlm((input) => ctx.experimental.generate.text(input), options.model, options.autoMode, semantic)
         : undefined
 
@@ -65,7 +65,10 @@ const plugin: PluginDefinition = {
     // Auto mode is on when the user asked for it. In auto mode a command the
     // classifier cleared runs without a prompt, and a command it could not
     // settle goes to the person.
-    const autoMode = (ctx.options as any)?.autoModeEnabled === true || options.mode === "rules+llm"
+    const autoMode =
+      (ctx.options as any)?.autoModeEnabled === true ||
+      options.mode === "rules+llm" ||
+      options.mode === "llm"
 
     // Both hooks see the same command; the second one reuses the first one's verdict.
     //
@@ -140,14 +143,22 @@ const plugin: PluginDefinition = {
         if (result.verdict === "deny") {
           throw new Error(denialMessage(parsed.command, result))
         }
+        // **A classifier that is down stops the command, and says why.** The
+        // command did not get judged, so it waits rather than running.
+        if (result.verdict === "ask" && result.reason.includes("classifier is currently unavailable")) {
+          throw new Error(result.reason)
+        }
         return
       }
 
       // **The content of a write is judged here.** The permission request
       // carries the path but not the text, so a private key written into an
       // ordinary file is only visible at the tool call.
+      //
+      // **In `llm` mode the pattern does not decide.** The model sees the
+      // content and the rules, and it is the one that judges.
       const content = readContent(event.input)
-      const contentIssue = contentConcern(content)
+      const contentIssue = options.mode === "llm" ? undefined : contentConcern(content)
       if (contentIssue) {
         throw new Error(
           `opencode-classifier wants approval (${contentIssue.rule}): ${contentIssue.reason}. Path: ${readPath(event.input) ?? "unknown"}`,
@@ -159,13 +170,19 @@ const plugin: PluginDefinition = {
       // **A file that holds something is a question, not a denial.** The user
       // may have meant it, and the plugin cannot know. Reading a credential
       // file, or writing one, goes to the person.
+      //
+      // **In `llm` mode the path list does not decide.** A path list is a
+      // pattern, and the pattern was the strict part. The model judges the
+      // operation instead, with the same rules it judges a command with.
       if (event.action === "read" || event.action === "edit") {
-        for (const resource of event.resources ?? []) {
-          const concern = classifyFileOperation({ action: event.action, path: resource })
-          if (!concern) continue
-          event.effect = "ask"
-          event.message = `opencode-classifier wants approval (${concern.rule}): ${concern.reason}`
-          return
+        if (options.mode !== "llm") {
+          for (const resource of event.resources ?? []) {
+            const concern = classifyFileOperation({ action: event.action, path: resource })
+            if (!concern) continue
+            event.effect = "ask"
+            event.message = `opencode-classifier wants approval (${concern.rule}): ${concern.reason}`
+            return
+          }
         }
         return
       }
@@ -192,7 +209,13 @@ const plugin: PluginDefinition = {
         // point of the third verdict: an uncertain call becomes a question, not
         // a silent run.
         event.effect = "ask"
-        event.message = `opencode-classifier wants approval: ${result.reason}`
+        // **A classifier that is down is not a request for approval.** The
+        // person needs to know the difference: one is the agent asking, the
+        // other is the judge not answering and the command having to wait.
+        const unavailable = result.reason.includes("classifier is currently unavailable")
+        event.message = unavailable
+          ? result.reason
+          : `opencode-classifier wants approval: ${result.reason}`
       } else if (autoMode) {
         // Auto mode: a command the classifier cleared runs without a prompt.
         // A deny the user configured still wins - opencode evaluates those

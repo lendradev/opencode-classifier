@@ -45,7 +45,7 @@ Or add it to `opencode.json`:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `mode` | `"rules-only"` | `"off"`, `"rules-only"`, or `"rules+llm"`. |
+| `mode` | `"rules-only"` | `"off"`, `"rules-only"`, `"rules+llm"`, or `"llm"`. |
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
 | `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
 | `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed Claude Code, `"builtin"` uses the copy in this package. |
@@ -107,6 +107,27 @@ than sitting in the config looking like it did something.
 
 Deterministic, offline, free. Every rule is a regex or a small predicate over the
 command, matched per segment of a pipeline.
+
+### llm
+
+The model is the whole judge. **The deterministic rules do not run at all**,
+for commands and for file operations alike.
+
+The rules were the strict part: they read a pattern as a verdict, so a command
+that looked like a pattern was stopped without anybody reading it. The model
+reads what the command does instead, and it applies the same rule set the
+deterministic engine approximates.
+
+### When the classifier cannot answer
+
+If the model cannot be reached, the classifier says so:
+
+> The classifier is currently unavailable, so it could not judge this command.
+> Please try again later.
+
+The command waits instead of running, and the message is deliberately not an
+approval request - the person reading it needs to know that the judge is down
+rather than that the agent is asking.
 
 ### rules+llm
 

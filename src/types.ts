@@ -7,7 +7,7 @@ export interface Classification {
 }
 
 export interface ClassifierOptions {
-  mode?: "off" | "rules-only" | "rules+llm"
+  mode?: "off" | "rules-only" | "rules+llm" | "llm"
   rules?: string[]
   llm?: {
     model?: string

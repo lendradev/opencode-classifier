@@ -5,7 +5,7 @@ import type { Classification, Verdict } from "./types.ts"
 export const DEFAULT_RULES = ruleIds()
 
 export interface ResolvedOptions {
-  mode: "off" | "rules-only" | "rules+llm"
+  mode: "off" | "rules-only" | "rules+llm" | "llm"
   rules?: string[]
   model?: string
   autoMode: ResolvedAutoMode
@@ -13,7 +13,8 @@ export interface ResolvedOptions {
 
 export function resolveOptions(options: Record<string, any> | undefined): ResolvedOptions {
   const raw = options ?? {}
-  const mode = raw.mode === "off" || raw.mode === "rules+llm" ? raw.mode : "rules-only"
+  const mode =
+    raw.mode === "off" || raw.mode === "rules+llm" || raw.mode === "llm" ? raw.mode : "rules-only"
   const llm = raw.llm ?? {}
   return {
     mode,
@@ -55,27 +56,40 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
     async classify(input) {
       if (options.mode === "off") return { verdict: "allow", reason: "classifier disabled" }
 
-      const byRule = classifyByRules(input.command, options.rules)
+      // **In `llm` mode the rules do not run at all.** The model is the whole
+      // judge. The deterministic rules were the strict part: they read a
+      // pattern as a verdict, and a command that looked like a pattern got
+      // stopped without anybody reading it.
+      const byRule = options.mode === "llm" ? undefined : classifyByRules(input.command, options.rules)
 
-      if (options.mode === "rules-only" || !llm) return byRule
+      if (options.mode === "rules-only") return byRule!
+      if (!llm) return byRule ?? { verdict: "ask", reason: "no classifier configured" }
 
       // **A rule that already denies ends it.** The deterministic rules are
       // exact, so the model has nothing to add, and asking it anyway spends
-      // the whole rule set on a question that is already answered. This is
-      // where most of the token budget goes, and much of it goes on commands
-      // the rules caught by themselves.
-      if (byRule.verdict === "deny") return byRule
+      // the whole rule set on a question that is already answered.
+      if (byRule?.verdict === "deny") return byRule
 
       let byLlm: Classification
       try {
         byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
       } catch (error) {
-        // The model is unreachable. The rules still stand, and an undecided command
-        // waits for a person rather than being allowed.
-        const reason = `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`
-        return { verdict: byRule.verdict === "allow" ? "ask" : byRule.verdict, reason, rule: byRule.rule }
+        // **The model is unreachable, so the classifier cannot answer.** The
+        // message says so in plain words, because the person reading it can
+        // do something about it: wait, and try again.
+        const detail = error instanceof Error ? error.message : String(error)
+        const reason = `The classifier is currently unavailable, so it could not judge this command. Please try again later. (${detail})`
+        if (byRule) {
+          return {
+            verdict: byRule.verdict === "allow" ? "ask" : byRule.verdict,
+            reason,
+            rule: byRule.rule,
+          }
+        }
+        return { verdict: "ask", reason }
       }
 
+      if (!byRule) return byLlm
       const verdict = worst(byRule.verdict, byLlm.verdict)
       const source = byRule.verdict === verdict ? byRule : byLlm
       return { verdict, reason: source.reason, rule: source.rule }
