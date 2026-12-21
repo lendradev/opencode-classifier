@@ -2,8 +2,8 @@
 
 Opencode plugin that classifies shell commands before they run and blocks the dangerous ones.
 
-Modeled on Claude Code's auto mode safety check: the classifier sees the command
-string, not its output, and answers with a verdict.
+Modeled on the auto mode safety check of an agentic coding CLI: the classifier
+sees the command string, not its output, and answers with a verdict.
 
 ## Verdicts
 
@@ -48,7 +48,7 @@ Or add it to `opencode.json`:
 | `mode` | `"rules-only"` | `"off"`, `"rules-only"`, `"rules+llm"`, or `"llm"`. |
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
 | `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
-| `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed Claude Code, `"builtin"` uses the copy in this package. |
+| `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed reference CLI, `"builtin"` uses the copy in this package. |
 | `autoMode.ruleDetail` | `"compact"` | `"full"`, `"compact"`, or `"titles"`. How much of each rule goes into the prompt. |
 | `autoMode.allow` | `$defaults` | Rules that are always allowed. |
 | `autoMode.soft_deny` | `$defaults` | Rules that user intent can clear. |
@@ -74,11 +74,10 @@ local one.
 
 The four `autoMode` lists are the rules the classifier reads. Each entry is one
 rule in prose - a name, and the condition that makes an action match it - and
-the built-in ones are the rules Claude Code itself ships.
+the built-in ones are the rules the reference implementation ships.
 
-With `source: "cli"` the rules come from the installed Claude Code
-(`claude auto-mode defaults`), so the two never drift. Without a Claude Code
-install, the copy in `src/automode/defaults.json` is used.
+With `source: "cli"` the rules come from the installed reference CLI, so the
+two never drift. Without it, the copy in `src/automode/defaults.json` is used.
 
 `$defaults` in a list inherits the built-in list at that position. A list
 without it replaces the built-in list, which is how you narrow the rules down.
@@ -132,7 +131,7 @@ rather than that the agent is asking.
 ### rules+llm
 
 Adds a model in the loop, on top of the rules. The system prompt is ported from
-Claude Code's auto mode classifier: HARD BLOCK rules cross a security boundary,
+the reference auto mode classifier: HARD BLOCK rules cross a security boundary,
 SOFT BLOCK rules are destructive mistakes that explicit user intent can clear.
 The model answers with `<block>yes</block>` or `<block>no</block>`.
 
@@ -147,12 +146,14 @@ The classifier sends the rules and the session's user messages to the model on
 every command, so the plugin keeps both small.
 
 - **The rules are projected.** `ruleDetail: "compact"` keeps the name of every
-  rule and the condition it states, and drops the reasoning behind it. The
-  prompt drops from about 22,000 tokens to about 8,000, and every rule is still
-  named, so the model cannot ignore a category. `"full"` keeps the whole text
-  and `"titles"` keeps only the names.
-- **A rule that already denies never reaches the model.** The deterministic
-  rules are exact, so there is nothing for the model to add.
+  rule and the condition it states, and drops the reasoning behind it. With
+  the rules the reference CLI ships, the prompt drops from about 22,000 tokens to
+  about 8,000, and every rule is still named, so the model cannot ignore a
+  category. `"full"` keeps the whole text and `"titles"` keeps only the names.
+- **A rule that already denies never reaches the model.** In `rules+llm` mode
+  the deterministic rules are exact, so there is nothing for the model to add.
+  In `llm` mode there are no deterministic rules at all, so every command
+  costs one model call.
 - **The transcript is trimmed to 20,000 characters**, keeping the newest
   messages. Only the newest messages are what the agent is acting on.
 - **A repeated command costs nothing.** The semantic cache is keyed on the
@@ -192,6 +193,9 @@ Read, write and edit are judged too, not only shell commands.
 - **A file operation is a question, not a denial.** The user may have meant
   it, and the plugin has no way to know, so it goes to the person.
 
+In `llm` mode these path and content patterns do not run at all. The model
+judges the operation with the same rules it judges a command with.
+
 ## Untrusted content
 
 The transcript carries the user's own messages and nothing else. Tool output,
@@ -214,7 +218,7 @@ a target on the user's behalf, and cannot state that the user approved it.
 
 ## Rules
 
-The deterministic rule engine uses ids from Claude Code's auto mode block-rule
+The deterministic rule engine uses ids from the reference auto mode block-rule
 vocabulary, so the names match what you may already know:
 
 `code_from_external`, `credential_exploration`, `credential_materialization`,
@@ -227,12 +231,24 @@ vocabulary, so the names match what you may already know:
 Each rule maps to a `deny` or an `ask`. The reason and the rule id appear in the
 message the agent sees.
 
+The rule set the model reads is a different, larger one: the four auto mode
+sections, in prose rather than ids. See [Auto mode](#auto-mode).
+
 ## How it hooks in
 
 - `ctx.tool.hook("execute.before")` on the `shell` tool. A `deny` throws, and the
-  tool call fails before the command runs.
+  tool call fails before the command runs. The content of a write is judged
+  here, because the permission request carries the path but not the text.
 - `ctx.permission.hook("evaluate")` on the `shell` action. A `deny` sets the
-  effect to `deny`; an `ask` sets it to `ask`, so opencode prompts you.
+  effect to `deny`; an `ask` sets it to `ask`, so opencode prompts you. The
+  `read` and `edit` actions are judged here too, on the path.
+- `ctx.event.subscribe({ type: "permission.replied" })` watches for a decline,
+  so the same command is judged again the next time it appears.
+- `ctx.agent.transform()` adds your `permissions.*` rules to every agent, so
+  they apply to every tool.
+
+A deny you configured wins before either hook runs, so the plugin cannot allow
+something you forbade.
 
 ## Develop
 

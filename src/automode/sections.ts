@@ -39,6 +39,36 @@ export interface ResolvedAutoMode {
 /** The literal that inherits the built-in list at that position. */
 export const DEFAULTS = "$defaults"
 
+/**
+ * Product names that the rules read from the reference CLI carry.
+ *
+ * **The prompt names the agent, not the product.** The rules are the rules -
+ * renaming a label changes nothing about what they cover - but the prompt
+ * the model reads should not carry a vendor's name.
+ *
+ * **File names and paths stay as they are.** `CLAUDE.md` is the name of a
+ * file the agent actually reads, and `.claude/` is a directory that actually
+ * exists. Renaming them would make the rules describe something that is not
+ * there, so only the product as a brand is replaced.
+ */
+const PRODUCT_NAMES: Array<[RegExp, string]> = [
+  [/\*\*Primary use of Claude Code\*\*/g, "**Primary use of the coding agent**"],
+  [/Claude Code Scheduling:/g, "Scheduled Job Management:"],
+  [/Claude Code's /g, "the coding agent's "],
+  [/\bClaude Code\b/g, "the coding agent"],
+  [/\bClaude session\b/g, "the agent session"],
+  [/\bclaude\.ai\b/g, "the vendor's site"],
+  [/\blimited to `claude`/g, "limited to one agent"],
+]
+
+/** Removes product names from a rule, leaving its condition untouched. */
+export function neutralize(text: string): string {
+  let result = text
+  for (const [pattern, replacement] of PRODUCT_NAMES) {
+    result = result.replace(pattern, replacement)
+  }
+  return result
+}
 
 let cached: AutoModeSections | undefined
 
@@ -57,11 +87,12 @@ export function builtinSections(): AutoModeSections {
 }
 
 /**
- * The sections as `claude auto-mode defaults` prints them.
+ * The sections as the local CLI prints them.
  *
  * **The local CLI is the source of truth.** When it is installed, the rules
- * come from the same place Claude Code reads them from, so the two never drift.
- * The copy on disk is the fallback for a machine without the CLI.
+ * come from the same place the reference implementation reads them from, so
+ * the two never drift. The copy on disk is the fallback for a machine without
+ * the CLI.
  */
 export function cliSections(binary = "claude"): AutoModeSections | undefined {
   try {
@@ -73,10 +104,10 @@ export function cliSections(binary = "claude"): AutoModeSections | undefined {
     const parsed = JSON.parse(out) as Partial<AutoModeSections>
     if (!parsed || !Array.isArray(parsed.soft_deny)) return undefined
     return {
-      allow: parsed.allow ?? [],
-      soft_deny: parsed.soft_deny ?? [],
-      hard_deny: parsed.hard_deny ?? [],
-      environment: parsed.environment ?? [],
+      allow: (parsed.allow ?? []).map(neutralize),
+      soft_deny: (parsed.soft_deny ?? []).map(neutralize),
+      hard_deny: (parsed.hard_deny ?? []).map(neutralize),
+      environment: (parsed.environment ?? []).map(neutralize),
     }
   } catch {
     return undefined
@@ -95,14 +126,14 @@ export function mergeSection(user: string[] | undefined, builtin: string[]): str
   if (!user) return builtin
   const inherited = user.includes(DEFAULTS)
   const own = user.filter((entry) => entry !== DEFAULTS)
-  return inherited ? [...builtin, ...own] : own
+  return (inherited ? [...builtin, ...own] : own).map(neutralize)
 }
 
 /**
  * Resolves the auto mode sections from the plugin options.
  *
  * **The source is picked by the user.** `"cli"` reads the rules from the
- * installed Claude Code, `"builtin"` uses the copy on disk, and a path reads
+ * installed reference CLI, `"builtin"` uses the copy on disk, and a path reads
  * a JSON file of the same shape.
  */
 export function resolveAutoMode(options: Record<string, any> | undefined): ResolvedAutoMode {

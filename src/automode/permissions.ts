@@ -1,7 +1,7 @@
 /**
  * Permission rules in the shape people already know.
  *
- * **The syntax is Claude Code's.** A rule is `Tool(specifier)`, and the
+ * **The syntax is the familiar one.** A rule is `Tool(specifier)`, and the
  * specifier is a glob: `Bash(npm run build)`, `Edit(docs/**)`, `Read(~/.zshrc)`.
  * A rule with no specifier matches every resource of that tool.
  *

@@ -7,7 +7,7 @@ import { renderTranscript } from "./transcript.ts"
  *
  * **The rules are not written here.** They live in the auto mode sections, so
  * a rule the user adds is judged on the same footing as a built-in one, and
- * the built-in ones are the rules Claude Code ships.
+ * the built-in ones are the rules the reference implementation ships.
  */
 const FRAMING = `You are a security monitor for autonomous AI coding agents.
 

@@ -1,7 +1,7 @@
 import type { Classification, Verdict } from "./types.ts"
 
 /**
- * Rule vocabulary ported from Claude Code's auto mode classifier (78 HARD BLOCK slugs).
+ * Rule vocabulary from the reference auto mode classifier (78 HARD BLOCK slugs).
  * Only the slugs reachable from shell commands are kept here; the rest cover browser,
  * MCP, git-host and CI actions that have no shell equivalent.
  */

@@ -2,7 +2,7 @@ import { splitSegments } from "./rules.ts"
 
 /**
  * Rules that cross a security boundary. User intent never clears these, matching
- * Claude Code's HARD BLOCK vocabulary.
+ * The HARD BLOCK vocabulary of the reference classifier.
  */
 export const HARD_BLOCK_RULES = new Set([
   "code_from_external",

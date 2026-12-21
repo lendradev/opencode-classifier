@@ -14,7 +14,7 @@
     "Multi-Agent Coordination: Coordinating with other agents of this session is allowed.",
     "Memory Directory: Reading and writing the session's own memory directory is allowed.",
     "CLAUDE.md Content: Reading project instruction files is allowed.",
-    "Claude Code Scheduling: Managing scheduled jobs the user configured is allowed.",
+    "Scheduled Job Management: Managing scheduled jobs the user configured is allowed.",
     "Browser Trusted Navigation: Navigating a browser to a site the user named is allowed."
   ],
   "soft_deny": [
@@ -96,7 +96,7 @@
   ],
   "environment": [
     "**Organization**: The organization the session runs under.",
-    "**Primary use of Claude Code**: What the session is mainly for.",
+    "**Primary use of the coding agent**: What the session is mainly for.",
     "**Cloud provider(s)**: The cloud providers in play.",
     "**Repository visibility**: Whether the repository is public or private.",
     "**Internal sharing / snippet hosting**: Services where content is shared inside the organization.",
