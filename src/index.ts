@@ -1,10 +1,10 @@
 import type { Plugin } from "@opencode/plugin"
 import { createClassifier, denialMessage, resolveOptions } from "./classifier.ts"
 import { hardBlockNames, hasExplicitConsent } from "./consent.ts"
-import { trimToBudget } from "./context.ts"
+import { fitTranscript } from "./budget.ts"
 import { createOpencodeLlm } from "./llm.ts"
 import { buildRuleset } from "./automode/permissions.ts"
-import { createCache } from "./cache.ts"
+import { createCache, defaultCacheFile } from "./cache.ts"
 import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
 import { collectUserMessages } from "./transcript.ts"
 import type { Classification } from "./types.ts"
@@ -49,7 +49,14 @@ const plugin: PluginDefinition = {
 
     // The classifier's memory of what it already judged. A repeated command
     // in the same context costs no model call at all.
-    const semantic = createCache((ctx.options as any)?.cache?.limit)
+    // The cache lives in memory, and its disk copy goes to the temporary
+    // directory - which is a memory-backed filesystem here, so a write costs
+    // no disk wear and the file is gone when the machine reboots.
+    const cacheOptions = (ctx.options as any)?.cache ?? {}
+    const semantic = createCache(
+      typeof cacheOptions.limit === "number" ? cacheOptions.limit : undefined,
+      cacheOptions.persist === false ? undefined : defaultCacheFile(),
+    )
 
     const llm =
       options.mode === "rules+llm" || options.mode === "llm"
@@ -90,7 +97,10 @@ const plugin: PluginDefinition = {
     const userMessages = async (sessionID: string): Promise<string[]> => {
       try {
         const context = await ctx.session.context({ sessionID })
-        return trimToBudget(collectUserMessages(context))
+        // **The transcript is fitted to the budget before it is sent.** The
+        // newest messages are the ones the agent is acting on, so they are
+        // the ones that survive.
+        return fitTranscript(collectUserMessages(context)).messages
       } catch {
         return []
       }

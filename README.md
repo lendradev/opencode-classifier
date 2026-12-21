@@ -59,6 +59,7 @@ Or add it to `opencode.json`:
 | `permissions.deny` | none | Permission rules that never run. |
 | `permissions.ask` | none | Permission rules that always prompt. |
 | `cache.limit` | `200` | How many judgments the semantic cache holds. |
+| `cache.persist` | `true` | Keep a copy of the cache in the temporary directory. |
 
 The model reference is the same one opencode uses: `provider/model` picks the
 model, and `#variant` picks the reasoning effort. Opencode's effort variants are
@@ -154,11 +155,24 @@ every command, so the plugin keeps both small.
   the deterministic rules are exact, so there is nothing for the model to add.
   In `llm` mode there are no deterministic rules at all, so every command
   costs one model call.
-- **The transcript is trimmed to 20,000 characters**, keeping the newest
-  messages. Only the newest messages are what the agent is acting on.
-- **A repeated command costs nothing.** The semantic cache is keyed on the
-  command, the working directory, the session and the transcript, so the same
-  command in the same context is judged once.
+- **The transcript is fitted to the budget.** The ceiling is 256,000
+  characters for the whole classifier context, and the transcript is fitted to
+  it. When it does not fit, the history is shed in halves and the size is
+  checked again, so the shape of the conversation survives instead of leaving
+  one lonely message at the end. The newest message always survives - it is
+  the one the agent is acting on.
+- **A repeated command costs nothing.** The cache is keyed on the command, the
+  working directory, the session and the transcript, so the same command in
+  the same context is judged once.
+- **A command written almost the same way is judged the same way.** The cache
+  also looks for a near match: it compares the character pairs two commands
+  share, and both the command and the context have to be at least 80% alike.
+  The bar is high on purpose - a wrong guess about a dangerous command is the
+  one mistake this plugin exists to prevent.
+- **The cache lives in memory, and its disk copy goes to the temporary
+  directory.** The temporary directory is a memory-backed filesystem, so a
+  write there costs no disk wear, and the file is gone when the machine
+  reboots. Set `cache.persist: false` to keep it in memory only.
 
 ## Consent
 

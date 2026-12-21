@@ -8,9 +8,16 @@
  * its way past a rule.
  */
 
-/** The shape opencode hands back: a role, and content parts. */
+/**
+ * The shape opencode hands back.
+ *
+ * **A user turn carries its text directly.** The other turns carry content
+ * parts instead, and those are skipped on purpose: an assistant turn is the
+ * agent's own prose, and a tool turn is output the agent read.
+ */
 interface ContextMessage {
-  role?: string
+  type?: string
+  text?: string
   content?: Array<{ type?: string; text?: string }>
 }
 
@@ -25,7 +32,13 @@ export function collectUserMessages(context: unknown): string[] {
   if (!Array.isArray(context)) return []
   const texts: string[] = []
   for (const message of context as ContextMessage[]) {
-    if (!message || message.role !== "user") continue
+    if (!message) continue
+    if (message.type !== "user") continue
+    if (typeof message.text === "string" && message.text.trim().length > 0) {
+      texts.push(message.text)
+      continue
+    }
+    // A user turn that carries content parts instead of text.
     if (!Array.isArray(message.content)) continue
     for (const part of message.content) {
       if (part?.type !== "text") continue

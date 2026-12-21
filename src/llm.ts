@@ -42,24 +42,38 @@ export function createOpencodeLlm(
 
   return {
     async classify(command: string, cwd?: string, userMessages?: string[]): Promise<Classification> {
+      const context = userMessages?.join("\n") ?? ""
       // **The same command in the same context is judged once.** The cache
       // turns a repeated command into no call at all, which is where the
       // token budget is saved on a session that runs the same command twice.
       const key = cacheKey({
         command,
         cwd,
-        context: userMessages?.join("\n") ?? "",
+        context,
         model: ref ? `${ref.providerID}/${ref.id}` : "",
       })
       const cached = cache?.get(key)
       if (cached) return cached
+
+      // **A command that is written almost the same way is judged the same
+      // way.** The match is mechanical - the character pairs two commands
+      // share - and it has to clear a high bar, because a wrong guess about
+      // a dangerous command is the mistake this plugin exists to prevent.
+      const similar = cache?.findSimilar(command, context)
+      if (similar) {
+        return {
+          verdict: similar.verdict,
+          reason: similar.reason,
+          ...(similar.rule ? { rule: similar.rule } : {}),
+        }
+      }
 
       const result = await generate({
         prompt: `${system}\n\n${buildPrompt(command, cwd, userMessages)}`,
         ...(ref ? { model: ref } : {}),
       })
       const verdict = parseVerdict(result.text)
-      cache?.set(key, verdict)
+      cache?.set(key, { ...verdict, command, context })
       return verdict
     },
   }

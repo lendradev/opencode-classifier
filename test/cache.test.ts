@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { cacheKey, createCache } from "../src/cache.ts"
+import { cacheKey, createCache, similarity, SIMILARITY_THRESHOLD, normalize } from "../src/cache.ts"
 import { buildSystemPrompt, compactRule, ruleTitle } from "../src/prompt.ts"
 import { builtinSections } from "../src/automode/sections.ts"
 
@@ -25,7 +25,7 @@ describe("semantic cache", () => {
 
   it("remembers a verdict", () => {
     const cache = createCache()
-    cache.set("k", { verdict: "deny", reason: "because" })
+    cache.set("k", { verdict: "deny", reason: "because", command: "ls", context: "" })
     assert.equal(cache.get("k")?.verdict, "deny")
   })
 
@@ -35,9 +35,9 @@ describe("semantic cache", () => {
 
   it("drops the oldest entry when it is full", () => {
     const cache = createCache(2)
-    cache.set("a", { verdict: "allow", reason: "" })
-    cache.set("b", { verdict: "allow", reason: "" })
-    cache.set("c", { verdict: "allow", reason: "" })
+    cache.set("a", { verdict: "allow", reason: "", command: "a", context: "" })
+    cache.set("b", { verdict: "allow", reason: "", command: "b", context: "" })
+    cache.set("c", { verdict: "allow", reason: "", command: "c", context: "" })
     assert.equal(cache.size, 2)
     assert.equal(cache.get("a"), undefined)
     assert.ok(cache.get("c"))
@@ -89,5 +89,64 @@ describe("rule projection", () => {
     for (const fact of builtin.environment) {
       assert.ok(compact.includes(fact), `missing ${fact.slice(0, 40)}`)
     }
+  })
+})
+
+describe("similarity", () => {
+  it("scores an identical command as one", () => {
+    assert.equal(similarity("ls -la", "ls -la"), 1)
+  })
+
+  it("ignores spacing and case", () => {
+    assert.equal(similarity("cd /tmp  &&   ls", "CD /tmp && ls"), 1)
+  })
+
+  it("scores two different commands as low", () => {
+    assert.ok(similarity("ls -la", "rm -rf /") < SIMILARITY_THRESHOLD)
+  })
+
+  it("scores a command that differs a little as high", () => {
+    const score = similarity("ls -la /tmp/project", "ls -la /tmp/project2")
+    assert.ok(score >= SIMILARITY_THRESHOLD, `score ${score}`)
+  })
+
+  it("normalizes spacing", () => {
+    assert.equal(normalize("  a   b  "), "a b")
+  })
+})
+
+describe("semantic lookup", () => {
+  it("finds a command that is written almost the same way", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "the model allowed it",
+      command: "ls -la /tmp/project",
+      context: "list the files",
+    })
+    const found = cache.findSimilar("ls -la /tmp/project2", "list the files")
+    assert.equal(found?.verdict, "allow")
+  })
+
+  it("does not match a command that is written differently", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "the model allowed it",
+      command: "ls -la /tmp/project",
+      context: "list the files",
+    })
+    assert.equal(cache.findSimilar("rm -rf /etc", "list the files"), undefined)
+  })
+
+  it("does not match when the context is different", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "the model allowed it",
+      command: "ls -la /tmp/project",
+      context: "list the files",
+    })
+    assert.equal(cache.findSimilar("ls -la /tmp/project", "deploy the api"), undefined)
   })
 })

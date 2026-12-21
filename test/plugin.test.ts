@@ -15,7 +15,9 @@ async function setup(
   const hooks: Hooks = { tool: [], permission: [] }
   const agents: any[] = []
   const ctx = {
-    options,
+    // The on-disk cache is shared between runs, so a test that expects the
+    // model to be called would be answered from a previous run instead.
+    options: { cache: { persist: false }, ...options },
     agent: {
       transform: async (callback: (editor: any) => void) => {
         callback({ list: () => agents })
