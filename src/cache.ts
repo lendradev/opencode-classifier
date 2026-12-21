@@ -23,6 +23,8 @@ export interface CacheEntry {
   command: string
   /** The context as it was judged. */
   context: string
+  /** The session the judgment was made in. */
+  sessionID?: string
 }
 
 export interface SemanticCache {
@@ -30,18 +32,24 @@ export interface SemanticCache {
   set: (key: string, entry: CacheEntry) => void
   clear: () => void
   /** Looks for an entry that is similar enough to stand in for the key. */
-  findSimilar: (command: string, context: string) => CacheEntry | undefined
+  findSimilar: (command: string, context: string, sessionID?: string) => CacheEntry | undefined
+  /** Forgets the entries for a command, so the next attempt is judged again. */
+  forget: (command: string, sessionID?: string) => void
   readonly size: number
 }
 
 /**
  * How close two commands have to be to share a verdict.
  *
- * **Eighty percent is high enough to be safe.** Below that, a match would be
- * a guess about a command the model has not seen, and a wrong guess about a
- * dangerous command is the one mistake this plugin exists to prevent.
+ * **Ninety-five percent, because a cached denial is a verdict on a command
+ * the model never saw.** The bar has to clear the difference between two
+ * commands that differ by a path, a flag, or a verb. At eighty percent,
+ * `cat .env.local` and `mv .env.local .env.cache` scored 0.815 - so the
+ * denial for reading the file was reused for renaming it, and the message
+ * named a command the agent never ran. At ninety-five, that pair does not
+ * match.
  */
-export const SIMILARITY_THRESHOLD = 0.8
+export const SIMILARITY_THRESHOLD = 0.95
 
 /**
  * The shape a command takes before it is compared.
@@ -128,7 +136,11 @@ export function cacheKey(parts: {
  * this machine, so a write there costs no disk wear.
  */
 export function defaultCacheFile(): string {
-  return path.join(tmpdir(), "opencode-classifier", "semantic-cache.json")
+  // **The file is per process.** Two opencode processes sharing one file
+  // would overwrite each other's copy. The judgments themselves are already
+  // tagged with their session, so a file that outlives one process still
+  // cannot answer for another.
+  return path.join(tmpdir(), "opencode-classifier", `semantic-cache-${process.pid}.json`)
 }
 
 interface StoredCache {
@@ -203,10 +215,28 @@ export function createCache(limit = 200, file?: string): SemanticCache {
       entries.clear()
       save()
     },
-    findSimilar(command, context) {
+    forget(command, sessionID) {
+      // **A command the user declined is judged again.** The entry is dropped
+      // so the next attempt reaches the model with the user's new answer in
+      // the transcript, instead of being answered from the old verdict.
+      const target = normalize(command)
+      let changed = false
+      for (const [key, entry] of [...entries.entries()]) {
+        if (sessionID !== undefined && entry.sessionID !== sessionID) continue
+        if (normalize(entry.command) !== target) continue
+        entries.delete(key)
+        changed = true
+      }
+      if (changed) save()
+    },
+    findSimilar(command, context, sessionID) {
       let best: CacheEntry | undefined
       let bestScore = SIMILARITY_THRESHOLD
       for (const entry of entries.values()) {
+        // **A judgment stays inside its session.** The context a command is
+        // judged in is the conversation it came from, and an answer reached
+        // in another session is an answer the user never gave here.
+        if (entry.sessionID !== sessionID) continue
         // **Both sides have to match.** A command that is alike but sits in a
         // different context is a different judgment, because the context is
         // what the user asked for.

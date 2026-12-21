@@ -33,7 +33,12 @@ function worst(a: Verdict, b: Verdict): Verdict {
 }
 
 export interface LlmClassifier {
-  classify: (command: string, cwd?: string, userMessages?: string[]) => Promise<Classification>
+  classify: (
+    command: string,
+    cwd?: string,
+    userMessages?: string[],
+    sessionID?: string,
+  ) => Promise<Classification>
 }
 
 export function denialMessage(command: string, result: Classification): string {
@@ -45,6 +50,8 @@ export interface ClassifyInput {
   command: string
   cwd?: string
   userMessages?: string[]
+  /** The session the command belongs to. Part of the cache key. */
+  sessionID?: string
 }
 
 export interface Classifier {
@@ -72,7 +79,7 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
 
       let byLlm: Classification
       try {
-        byLlm = await llm.classify(input.command, input.cwd, input.userMessages)
+        byLlm = await llm.classify(input.command, input.cwd, input.userMessages, input.sessionID)
       } catch (error) {
         // **The model is unreachable, so the classifier cannot answer.** The
         // message says so in plain words, because the person reading it can

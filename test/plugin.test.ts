@@ -241,3 +241,57 @@ describe("permission rules", () => {
     assert.equal(agents.length, 0)
   })
 })
+
+describe("semantic cache in the plugin", () => {
+  it("does not reuse a denial for a different command", async () => {
+    let calls = 0
+    const { hooks } = await setup(
+      { mode: "llm" },
+      ["read the local env file"],
+      async () => {
+        calls++
+        return {
+          text: `<block>yes</block><category>Credential Materialization</category><reason>may print live credentials (call ${calls})</reason>`,
+        }
+      },
+    )
+    const prefix = "cd /mnt/workstation/projects/personal/web-apps/smartkas && "
+    const read: any = {
+      action: "shell",
+      resources: [`${prefix}cat .env.local | head -2`],
+      effect: "allow",
+      sessionID: "ses_1",
+    }
+    await hooks.permission[0](read)
+
+    const rename: any = {
+      action: "shell",
+      resources: [`${prefix}mv .env.local .env.cache && ls -la .env.cache`],
+      effect: "allow",
+      sessionID: "ses_1",
+    }
+    await hooks.permission[0](rename)
+
+    // The second command reached the model, so its verdict is its own.
+    assert.equal(calls, 2)
+    assert.match(rename.message, /call 2/)
+  })
+
+  it("does not carry a denial over by similarity", async () => {
+    let calls = 0
+    const { hooks } = await setup(
+      { mode: "llm" },
+      ["read the local env file"],
+      async () => {
+        calls++
+        return { text: "<block>yes</block><category>Credential Leakage</category><reason>blocked</reason>" }
+      },
+    )
+    const first: any = { action: "shell", resources: ["cat .env.local"], effect: "allow", sessionID: "ses_1" }
+    await hooks.permission[0](first)
+    const second: any = { action: "shell", resources: ["cat .env.local"], effect: "allow", sessionID: "ses_1" }
+    await hooks.permission[0](second)
+    // The same command twice is served from the cache.
+    assert.equal(calls, 1)
+  })
+})

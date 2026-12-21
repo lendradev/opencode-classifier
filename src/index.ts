@@ -94,6 +94,17 @@ const plugin: PluginDefinition = {
      */
     const declined = new Set<string>()
 
+    /**
+     * The commands the user allowed in this session.
+     *
+     * **An approval is the user speaking, in the strongest way.** Clicking
+     * "allow" on a permission prompt is a decision about that exact command,
+     * and it is more than a message in the transcript - the transcript only
+     * carries what the user typed. Once the user has allowed a command, the
+     * classifier does not get to deny it again in that session.
+     */
+    const approved = new Set<string>()
+
     const userMessages = async (sessionID: string): Promise<string[]> => {
       try {
         const context = await ctx.session.context({ sessionID })
@@ -106,20 +117,31 @@ const plugin: PluginDefinition = {
       }
     }
 
+    /**
+     * The key a verdict is remembered under.
+     *
+     * **One function, so the entry can always be found again.** The two
+     * hooks reach the same command by different routes - one with a working
+     * directory and one without - so a key that is built in two places ends
+     * up with an entry that cannot be removed.
+     */
+    const verdictKey = (sessionID: string | undefined, command: string) =>
+      `${sessionID ?? ""}\u0000${command}`
+
     const classify = async (
       command: string,
       cwd: string | undefined,
       sessionID: string | undefined,
       bypassCache = false,
     ): Promise<Classification> => {
-      const key = `${sessionID ?? ""}\u0000${cwd ?? ""}\u0000${command}`
+      const key = verdictKey(sessionID, command)
       const cached = cache.get(key)
       if (cached && !bypassCache) return cached
 
       let result: Classification
       try {
         const messages = sessionID ? await userMessages(sessionID) : undefined
-        result = await classifier.classify({ command, cwd, userMessages: messages })
+        result = await classifier.classify({ command, cwd, userMessages: messages, sessionID })
       } catch (error) {
         // A classifier that cannot reach its model must not silently allow the command.
         result = {
@@ -149,6 +171,12 @@ const plugin: PluginDefinition = {
       if (SHELL_TOOLS.has(event.tool)) {
         const parsed = readCommand(event.input)
         if (!parsed) return
+
+        // **The user already allowed this command.** The permission hook
+        // records the decision, and this hook is the one that stops the
+        // command - so it has to honor the same decision.
+        if (approved.has(verdictKey(event.sessionID, parsed.command))) return
+
         const result = await classify(parsed.command, parsed.cwd, event.sessionID)
         if (result.verdict === "deny") {
           throw new Error(denialMessage(parsed.command, result))
@@ -201,13 +229,23 @@ const plugin: PluginDefinition = {
       const command = event.resources.join(" | ")
       if (!command) return
 
+      // **The user already allowed this command.** The decision belongs to
+      // them, and re-asking about the same command after they answered is how
+      // a prompt stops meaning anything.
+      const approvalKey = verdictKey(event.sessionID, command)
+      if (approved.has(approvalKey)) {
+        event.effect = "allow"
+        return
+      }
+
       // **A command the user declined is judged again.** The first decline may
       // have been about the timing, and the user may come back to it later.
-      const key = `${event.sessionID ?? ""}\u0000${command}`
+      const key = verdictKey(event.sessionID, command)
       const wasDeclined = declined.has(key)
       if (wasDeclined) {
         declined.delete(key)
-        cache.delete(`${event.sessionID ?? ""}\u0000\u0000${command}`)
+        cache.delete(verdictKey(event.sessionID, command))
+        semantic.forget(command, event.sessionID)
       }
 
       const result = await classify(command, undefined, event.sessionID, wasDeclined)
@@ -244,19 +282,44 @@ const plugin: PluginDefinition = {
       // A decline arrives as an event, not as a hook. The reply hook does not
       // exist, so the event stream is where the plugin learns that the user
       // turned a command down.
+      //
+      // **The event carries the request id, not the command.** The command is
+      // fetched from the permission request, because the event alone does not
+      // say what was declined.
       const stream = ctx.event.subscribe({ type: "permission.replied" } as any)
       void (async () => {
         for await (const event of stream as AsyncIterable<any>) {
           const reply = event?.properties?.reply ?? event?.reply
-          if (reply !== "reject") continue
+          if (reply !== "reject" && reply !== "once" && reply !== "always") continue
           const sessionID = event?.properties?.sessionID ?? event?.sessionID
-          const request = event?.properties?.request ?? event?.request
-          const resources = request?.resources ?? event?.resources
-          if (!Array.isArray(resources)) continue
+          const requestID = event?.properties?.requestID ?? event?.requestID
+          if (!requestID) continue
+
+          // **The endpoint needs the session id as well.** The path is
+          // /api/session/{sessionID}/permission/{requestID}, so a call
+          // without the session id asks for the wrong resource and comes back
+          // empty - which is why an approval was never recorded.
+          const request = await ctx.permission
+            .get({ sessionID, requestID } as any)
+            .catch(() => undefined)
+          const resources = (request as any)?.resources
+          if (!Array.isArray(resources) || resources.length === 0) continue
           const command = resources.join(" | ")
           if (!command) continue
-          declined.add(`${sessionID ?? ""}\u0000${command}`)
-          cache.delete(`${sessionID ?? ""}\u0000\u0000${command}`)
+
+          if (reply === "reject") {
+            declined.add(verdictKey(sessionID, command))
+            cache.delete(verdictKey(sessionID, command))
+            // The semantic cache holds the same verdict, so it has to let go of
+            // it too - otherwise the next attempt is answered from the old
+            // verdict instead of the model.
+            semantic.forget(command, sessionID)
+            continue
+          }
+
+          // **The user allowed it.** That is the decision this plugin exists
+          // to hand over to them, so the command is allowed from here on.
+          approved.add(verdictKey(sessionID, command))
         }
       })()
     } catch {

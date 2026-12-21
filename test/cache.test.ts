@@ -150,3 +150,62 @@ describe("semantic lookup", () => {
     assert.equal(cache.findSimilar("ls -la /tmp/project", "deploy the api"), undefined)
   })
 })
+
+describe("semantic cache safety", () => {
+  it("does not match a rename with a read", () => {
+    // The pair that produced a stale denial: reading a file and renaming it
+    // score alike enough at eighty percent to share a verdict.
+    const read = "cd /mnt/workstation/projects/personal/web-apps/smartkas && cat .env.local | head -2"
+    const rename = 'cd /mnt/workstation/projects/personal/web-apps/smartkas && mv .env.local .env.cache && ls -la .env.cache && echo "moved"'
+    assert.ok(similarity(read, rename) < SIMILARITY_THRESHOLD)
+  })
+
+  it("requires a very close match", () => {
+    assert.equal(SIMILARITY_THRESHOLD, 0.95)
+  })
+
+  it("forgets a command so it is judged again", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "deny",
+      reason: "it was denied",
+      command: "cat .env.local",
+      context: "read it",
+    })
+    cache.forget("cat .env.local")
+    assert.equal(cache.findSimilar("cat .env.local", "read it"), undefined)
+  })
+
+  it("keeps other commands when one is forgotten", () => {
+    const cache = createCache()
+    cache.set("k1", { verdict: "allow", reason: "", command: "ls -la", context: "" })
+    cache.set("k2", { verdict: "deny", reason: "", command: "cat .env.local", context: "" })
+    cache.forget("cat .env.local")
+    assert.ok(cache.findSimilar("ls -la", ""))
+    assert.equal(cache.findSimilar("cat .env.local", ""), undefined)
+  })
+})
+
+describe("session scope", () => {
+  it("does not match a judgment from another session", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "",
+      command: "ls -la",
+      context: "list the files",
+      sessionID: "s1",
+    })
+    assert.equal(cache.findSimilar("ls -la", "list the files", "s2"), undefined)
+    assert.ok(cache.findSimilar("ls -la", "list the files", "s1"))
+  })
+
+  it("forgets only the session it was asked about", () => {
+    const cache = createCache()
+    cache.set("k1", { verdict: "deny", reason: "", command: "ls -la", context: "", sessionID: "s1" })
+    cache.set("k2", { verdict: "deny", reason: "", command: "ls -la", context: "", sessionID: "s2" })
+    cache.forget("ls -la", "s1")
+    assert.equal(cache.findSimilar("ls -la", "", "s1"), undefined)
+    assert.ok(cache.findSimilar("ls -la", "", "s2"))
+  })
+})
