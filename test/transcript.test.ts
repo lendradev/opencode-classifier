@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { collectTurns, renderTurns } from "../src/transcript.ts"
+import { collectTurns, intentContext, renderTurns } from "../src/transcript.ts"
 
 describe("collectTurns", () => {
   it("takes a user turn that carries text directly", () => {
@@ -63,5 +63,31 @@ describe("renderTurns", () => {
 
   it("says so when there is nothing", () => {
     assert.match(renderTurns([]), /no messages/)
+  })
+})
+
+describe("intent context", () => {
+  it("keeps only the user's own words", () => {
+    const context = intentContext([
+      { role: "user", text: "deploy the api" },
+      { role: "assistant", text: "I will run the deploy script" },
+      { role: "user", text: "now the tests" },
+    ])
+    assert.equal(context, "deploy the api\nnow the tests")
+  })
+
+  it("is empty when there is no user turn", () => {
+    assert.equal(intentContext([{ role: "assistant", text: "working on it" }]), "")
+    assert.equal(intentContext(undefined), "")
+  })
+
+  it("does not change when the agent's prose grows", () => {
+    const short = [{ role: "user" as const, text: "deploy the api" }]
+    const long = [
+      ...short,
+      { role: "assistant" as const, text: "running the deploy script now" },
+      { role: "assistant" as const, text: "deploy finished, checking the logs" },
+    ]
+    assert.equal(intentContext(short), intentContext(long))
   })
 })

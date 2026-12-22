@@ -22,8 +22,24 @@ export interface CacheEntry {
   rule?: string
   /** The command as it was judged, kept so a similar one can be matched. */
   command: string
-  /** The context as it was judged. */
+  /**
+   * The user's own words when the judgment was made.
+   *
+   * **This is the context an exact hit is compared against.** The agent's
+   * prose grows with every tool call, so a context built from it changes
+   * several times a minute while the request the user made has not changed.
+   * The user's words are the request, and the request is stable.
+   */
   context: string
+  /**
+   * The whole transcript when the judgment was made.
+   *
+   * **This is the context a near match is compared against.** A near match
+   * is a different command that looks the same, so it needs the stricter
+   * comparison - and the transcript is what says whether the two were part
+   * of the same conversation.
+   */
+  transcript?: string
   /** The session the judgment was made in. */
   sessionID?: string
   /** When the entry stops being usable, in milliseconds since the epoch. */
@@ -431,9 +447,14 @@ export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, thre
         // **Both sides have to match.** A command that is alike but sits in a
         // different context is a different judgment, because the context is
         // what the user asked for.
+        //
+        // **A near match is compared against the whole transcript.** It is a
+        // different command that looks the same, so it gets the stricter
+        // comparison - an entry that has no transcript stored falls back to
+        // the user's words, which is what an older entry holds.
         const commandScore = similarity(entry.command, command)
         if (commandScore < bestScore) continue
-        const contextScore = similarity(entry.context, context)
+        const contextScore = similarity(entry.transcript ?? entry.context, context)
         if (contextScore < bar) continue
         // **The verbs have to match too.** Two commands that act in different
         // ways are different acts, however alike their characters are.

@@ -204,11 +204,20 @@ every command, so the plugin keeps both small.
   every call that reaches the model. A user who asked the same thing three
   times has said it once.
 - **A repeated command costs nothing.** The cache is keyed on the command, the
-  working directory, the session and the transcript, so the same command in
-  the same context is judged once.
+  working directory, the session and the user's own words, so the same command
+  in the same request is judged once.
+- **The context a cached verdict is compared against is the user's own words.**
+  The agent's prose grows with every tool call, so a context built from it
+  changes several times a minute while the request the user made has not
+  changed at all - and every change is a cache miss that pays for a model
+  call. The full transcript still goes to the model, so the judgement itself
+  sees everything.
 - **A command written almost the same way is judged the same way.** The cache
   also looks for a near match: it compares the character pairs two commands
-  share, and both the command and the context have to be at least 80% alike.
+  share, and both the command and the whole transcript have to be at least 80%
+  alike. A near match gets the stricter comparison - it is a different command
+  that looks the same - so the transcript, not the user's words, is what says
+  whether the two were part of the same conversation.
   `cache.similarityThreshold` moves the bar, from `0.8` to `1`. A lower bar
   saves more model calls and matches more loosely; a denial is never carried
   over by similarity either way, so a lower bar costs a wrong *allow*, not a

@@ -4,6 +4,7 @@ import { cacheKey, normalize, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"
 import type { TranscriptTurn } from "./transcript.ts"
+import { intentContext } from "./transcript.ts"
 import type { ResolvedAutoMode } from "./automode/sections.ts"
 
 /**
@@ -51,6 +52,14 @@ export function createOpencodeLlm(
       isAction = false,
     ): Promise<Classification> {
       const context = turns?.map((turn) => turn.text).join("\n") ?? ""
+      // **The context a cached verdict is compared against is the user's own
+      // words.** The agent's prose grows with every tool call, so a context
+      // built from it changes several times a minute while the request the
+      // user made has not changed at all - and every change is a cache miss
+      // that pays for a model call. The full transcript still goes to the
+      // model, so the judgement itself sees everything; only the comparison
+      // for a cached answer uses the user's words alone.
+      const intent = intentContext(turns)
       // **The same command in the same context is judged once.** The cache
       // turns a repeated command into no call at all, which is where the
       // token budget is saved on a session that runs the same command twice.
@@ -69,7 +78,7 @@ export function createOpencodeLlm(
         command: shaped,
         cwd,
         sessionID,
-        context,
+        context: intent,
         model: ref ? `${ref.providerID}/${ref.id}` : "",
       })
       const cached = cache?.get(key)
@@ -107,7 +116,7 @@ export function createOpencodeLlm(
         ...(ref ? { model: ref } : {}),
       })
       const verdict = parseVerdict(result.text)
-      cache?.set(key, { ...verdict, command: shaped, context, sessionID })
+      cache?.set(key, { ...verdict, command: shaped, context: intent, transcript: context, sessionID })
       return verdict
     },
   }

@@ -266,6 +266,19 @@ describe("tool calls", () => {
     // Two different acts, so two judgements.
     assert.equal(calls, 2)
   })
+
+  it("answers a repeated tool call from the cache when the agent's prose grows", async () => {
+    let calls = 0
+    const { hooks } = await setup({ mode: "llm" }, ["read the file"], async () => {
+      calls++
+      return { text: "<block>no</block>" }
+    })
+    // The same read twice: the request the user made has not changed, so the
+    // second one is answered from the cache.
+    await runTool(hooks, "read", { path: "/tmp/project/a.ts" })
+    await runTool(hooks, "read", { path: "/tmp/project/a.ts" })
+    assert.equal(calls, 1)
+  })
 })
 
 describe("permission rules", () => {

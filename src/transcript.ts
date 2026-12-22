@@ -70,6 +70,27 @@ export function collectTurns(context: unknown): TranscriptTurn[] {
 }
 
 /**
+ * The user's own words, and nothing else.
+ *
+ * **The agent's prose is not intent.** It is the agent's narration of what
+ * it is about to do, and it grows with every tool call - so a context built
+ * from it changes several times a minute while the task the user asked for
+ * has not changed at all.
+ *
+ * **This is the context a cached verdict is compared against.** The verdict
+ * is about the request the user made, and the request does not change when
+ * the agent narrates. The full transcript still goes to the model, so the
+ * judgement itself sees everything; only the comparison for a cached
+ * answer uses the user's words alone.
+ */
+export function intentContext(turns: TranscriptTurn[] | undefined): string {
+  return (turns ?? [])
+    .filter((turn) => turn.role === "user")
+    .map((turn) => turn.text)
+    .join("\n")
+}
+
+/**
  * The text of a turn, whatever shape it carries.
  */
 function textsOf(message: ContextMessage): string[] {
