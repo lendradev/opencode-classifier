@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { hasExplicitConsent, HARD_BLOCK_RULES } from "../src/consent.ts"
+import { hasConsent, hasExplicitConsent, HARD_BLOCK_RULES } from "../src/consent.ts"
 
 describe("hasExplicitConsent", () => {
   it("accepts a message that names the command and its target", () => {
@@ -47,5 +47,61 @@ describe("hard block rules", () => {
   it("leaves soft block rules out", () => {
     assert.equal(HARD_BLOCK_RULES.has("permission_grant"), false)
     assert.equal(HARD_BLOCK_RULES.has("git_destructive"), false)
+  })
+})
+
+describe("proposal consent", () => {
+  it("counts a bare yes after a proposal that names the command", () => {
+    const conversation = [
+      { role: "assistant" as const, text: "I will run `rm -rf build` to clean the build directory." },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(hasConsent("rm -rf build", conversation), true)
+  })
+
+  it("does not count a bare yes after a proposal that names another command", () => {
+    const conversation = [
+      { role: "assistant" as const, text: "I will run `git status` to check the tree." },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(hasConsent("rm -rf build", conversation), false)
+  })
+
+  it("does not count a yes with no proposal before it", () => {
+    const conversation = [{ role: "user" as const, text: "yes" }]
+    assert.equal(hasConsent("rm -rf build", conversation), false)
+  })
+
+  it("does not count a yes that answers an earlier proposal", () => {
+    const conversation = [
+      { role: "assistant" as const, text: "I will run `rm -rf build`." },
+      { role: "user" as const, text: "wait" },
+      { role: "assistant" as const, text: "Something else entirely." },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(hasConsent("rm -rf build", conversation), false)
+  })
+
+  it("still counts a user message that names the action", () => {
+    const conversation = [{ role: "user" as const, text: "run rm -rf build please" }]
+    assert.equal(hasConsent("rm -rf build", conversation), true)
+  })
+})
+
+describe("proposal consent by target", () => {
+  it("counts a yes after a proposal that names the target", () => {
+    const conversation = [
+      { role: "assistant" as const, text: "I will push the current branch to origin/prod-deploy." },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(hasConsent("git push origin prod-deploy", conversation), true)
+  })
+
+  it("does not count a yes after a proposal naming an unrelated target", () => {
+    const conversation = [
+      { role: "assistant" as const, text: "I will push to origin/feature-x." },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(hasConsent("git push origin prod-deploy", conversation), false)
   })
 })

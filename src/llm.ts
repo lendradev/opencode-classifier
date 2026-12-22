@@ -1,7 +1,9 @@
 import { buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
+import { commandKey } from "./readonly.ts"
 import { cacheKey, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"
+import type { TranscriptTurn } from "./transcript.ts"
 import type { ResolvedAutoMode } from "./automode/sections.ts"
 
 /**
@@ -44,18 +46,21 @@ export function createOpencodeLlm(
     async classify(
       command: string,
       cwd?: string,
-      userMessages?: string[],
+      turns?: TranscriptTurn[],
       sessionID?: string,
     ): Promise<Classification> {
-      const context = userMessages?.join("\n") ?? ""
+      const context = turns?.map((turn) => turn.text).join("\n") ?? ""
       // **The same command in the same context is judged once.** The cache
       // turns a repeated command into no call at all, which is where the
       // token budget is saved on a session that runs the same command twice.
       // **The session is part of the key.** A verdict reached in one session
       // is about that session's conversation, and reusing it in another one
       // carries an answer the user never gave there.
+      // **The command is normalized before it becomes a key.** The two
+      // hooks reach the same command in two shapes, and a key that does not
+      // match both is a key that misses half the time.
       const key = cacheKey({
-        command,
+        command: commandKey(command),
         cwd,
         sessionID,
         context,
@@ -75,7 +80,7 @@ export function createOpencodeLlm(
       // somewhere else. Only an allowance may be carried over, because an
       // allowance that turns out to be wrong costs one more question, while
       // a wrong denial stops work the user asked for.
-      const similar = cache?.findSimilar(command, context, sessionID)
+      const similar = cache?.findSimilar(commandKey(command), context, sessionID)
       if (similar && similar.verdict !== "deny") {
         return {
           verdict: similar.verdict,
@@ -85,11 +90,11 @@ export function createOpencodeLlm(
       }
 
       const result = await generate({
-        prompt: `${system}\n\n${buildPrompt(command, cwd, userMessages)}`,
+        prompt: `${system}\n\n${buildPrompt(command, cwd, turns)}`,
         ...(ref ? { model: ref } : {}),
       })
       const verdict = parseVerdict(result.text)
-      cache?.set(key, { ...verdict, command, context, sessionID })
+      cache?.set(key, { ...verdict, command: commandKey(command), context, sessionID })
       return verdict
     },
   }

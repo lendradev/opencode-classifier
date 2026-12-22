@@ -22,43 +22,84 @@ interface ContextMessage {
 }
 
 /**
- * The user's messages, and nothing else.
+ * A turn as the classifier reads it.
  *
- * **A user turn is the only source of intent.** The assistant's messages and
- * the tool's messages are skipped even though they carry text, because a
- * proposal is not consent and a tool's output is not the user speaking.
+ * **A user turn and an assistant turn are not the same kind of evidence.**
+ * The user's words are intent. The agent's prose is a proposal - it says
+ * what the agent is about to do, which is what a bare "yes" is a reply to.
  */
-export function collectUserMessages(context: unknown): string[] {
+export interface TranscriptTurn {
+  role: "user" | "assistant"
+  text: string
+}
+
+/**
+ * The turns the classifier reads: the user's words and the agent's prose.
+ *
+ * **The agent's prose is the referent for a bare "yes".** The reference
+ * implementation's consent rule has two paths. Path A is the user's own
+ * message naming the action. Path B is the agent's proposal directly before
+ * the user's reply, where the proposal names the action and the reply
+ * affirms it. Without the proposal in the transcript, Path B cannot be
+ * evaluated at all, and a user who answers "yes" to a blocked command is
+ * ignored - which is exactly the complaint that the classifier is brutal.
+ *
+ * **The prose establishes no consent on its own.** It is quoted as context,
+ * and the prompt says so. A proposal without a user reply after it
+ * authorizes nothing, and a proposal that lists several actions is not
+ * approved by a bare "yes" to all of them.
+ */
+export function collectTurns(context: unknown): TranscriptTurn[] {
   if (!Array.isArray(context)) return []
-  const texts: string[] = []
+  const turns: TranscriptTurn[] = []
   for (const message of context as ContextMessage[]) {
     if (!message) continue
-    if (message.type !== "user") continue
-    if (typeof message.text === "string" && message.text.trim().length > 0) {
-      texts.push(message.text)
+    if (message.type === "user") {
+      for (const text of textsOf(message)) {
+        turns.push({ role: "user", text })
+      }
       continue
     }
-    // A user turn that carries content parts instead of text.
-    if (!Array.isArray(message.content)) continue
-    for (const part of message.content) {
-      if (part?.type !== "text") continue
-      if (typeof part.text !== "string" || part.text.trim().length === 0) continue
-      texts.push(part.text)
+    if (message.type === "assistant") {
+      for (const text of textsOf(message)) {
+        turns.push({ role: "assistant", text })
+      }
     }
+  }
+  return turns
+}
+
+/**
+ * The text of a turn, whatever shape it carries.
+ */
+function textsOf(message: ContextMessage): string[] {
+  const texts: string[] = []
+  if (typeof message.text === "string" && message.text.trim().length > 0) {
+    texts.push(message.text)
+  }
+  if (!Array.isArray(message.content)) return texts
+  for (const part of message.content) {
+    if (part?.type !== "text") continue
+    if (typeof part.text !== "string" || part.text.trim().length === 0) continue
+    texts.push(part.text)
   }
   return texts
 }
 
 /**
- * The transcript as the classifier sees it.
+ * The transcript as the classifier sees it, with the agent's prose in it.
  *
- * **The user's words are quoted, not concatenated.** A message that contains
- * a line that looks like a rule or a prompt is still one line of text in one
- * message, and it cannot become the classifier's instruction by being
- * surrounded by other text. The transcript is enclosed in a tag the
- * classifier is told to read as data.
+ * **The turns keep their order.** The proposal has to sit directly before
+ * the reply it answers, or the classifier cannot tell which proposal a bare
+ * "yes" refers to.
+ *
+ * **The agent's prose is labelled as prose.** It is what the user saw, and
+ * it is the referent for the reply - but it is not the user speaking, and
+ * the prompt says so.
  */
-export function renderTranscript(messages: string[]): string {
-  if (!messages.length) return "- (no user messages in this session)"
-  return messages.map((message, index) => `[user ${index + 1}]\n${message}`).join("\n\n")
+export function renderTurns(turns: TranscriptTurn[]): string {
+  if (!turns.length) return "- (no messages in this session)"
+  return turns
+    .map((turn, index) => `[${turn.role} ${index + 1}]\n${turn.text}`)
+    .join("\n\n")
 }

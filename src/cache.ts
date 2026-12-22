@@ -35,21 +35,58 @@ export interface SemanticCache {
   findSimilar: (command: string, context: string, sessionID?: string) => CacheEntry | undefined
   /** Forgets the entries for a command, so the next attempt is judged again. */
   forget: (command: string, sessionID?: string) => void
+  /** The similarity two commands need to share a verdict. */
+  readonly threshold: number
   readonly size: number
 }
 
 /**
  * How close two commands have to be to share a verdict.
  *
- * **Ninety-five percent, because a cached denial is a verdict on a command
- * the model never saw.** The bar has to clear the difference between two
+ * **Ninety percent, because a cached denial is a verdict on a command the
+ * model never saw.** The bar has to clear the difference between two
  * commands that differ by a path, a flag, or a verb. At eighty percent,
  * `cat .env.local` and `mv .env.local .env.cache` scored 0.815 - so the
  * denial for reading the file was reused for renaming it, and the message
- * named a command the agent never ran. At ninety-five, that pair does not
- * match.
+ * named a command the agent never ran. At ninety, that pair does not match:
+ * it scores 0.815, below the bar.
+ *
+ * **The threshold is configurable.** A session that asks for the same kind of
+ * command over and over pays for the model every time, and the bar that
+ * protects it is the one the user can raise or lower.
  */
-export const SIMILARITY_THRESHOLD = 0.95
+export const SIMILARITY_THRESHOLD = 0.9
+
+/**
+ * The lowest threshold the configuration may set.
+ *
+ * **Eighty percent is the floor, because below it the shared verdict stops
+ * being about the same act.** The pair that produced a stale denial - read
+ * a file, rename it - scores 0.815, so a threshold under eighty is where a
+ * read becomes a rename.
+ *
+ * **A denial is never carried over by similarity.** That rule lives in the
+ * classifier, not here: only an allowance or a question is reused, because a
+ * wrong allowance costs one more question while a wrong denial stops work
+ * the user asked for. An allowance carried over at the floor can still let a
+ * rename of a secret file through, so the default sits at ninety and the
+ * floor is the user's own choice to make.
+ */
+export const MIN_SIMILARITY_THRESHOLD = 0.8
+
+/**
+ * The threshold a session runs with.
+ *
+ * **The configuration is clamped, not trusted.** A number outside the range
+ * is a typo or a mistake, and it is brought back inside instead of being
+ * allowed to make the cache match everything or nothing.
+ */
+export function resolveSimilarityThreshold(value?: number): number {
+  if (typeof value !== "number" || Number.isNaN(value)) return SIMILARITY_THRESHOLD
+  if (value < MIN_SIMILARITY_THRESHOLD) return MIN_SIMILARITY_THRESHOLD
+  if (value > 1) return 1
+  return value
+}
 
 /**
  * The shape a command takes before it is compared.
@@ -158,8 +195,9 @@ interface StoredCache {
  * **The disk copy is optional and best-effort.** It exists so a cache can
  * survive a restart. A failure to read or write it never stops the plugin.
  */
-export function createCache(limit = 200, file?: string): SemanticCache {
+export function createCache(limit = 200, file?: string, threshold?: number): SemanticCache {
   const entries = new Map<string, CacheEntry>()
+  const bar = resolveSimilarityThreshold(threshold)
 
   const load = () => {
     if (!file) return
@@ -231,7 +269,7 @@ export function createCache(limit = 200, file?: string): SemanticCache {
     },
     findSimilar(command, context, sessionID) {
       let best: CacheEntry | undefined
-      let bestScore = SIMILARITY_THRESHOLD
+      let bestScore = bar
       for (const entry of entries.values()) {
         // **A judgment stays inside its session.** The context a command is
         // judged in is the conversation it came from, and an answer reached
@@ -243,13 +281,16 @@ export function createCache(limit = 200, file?: string): SemanticCache {
         const commandScore = similarity(entry.command, command)
         if (commandScore < bestScore) continue
         const contextScore = similarity(entry.context, context)
-        if (contextScore < SIMILARITY_THRESHOLD) continue
+        if (contextScore < bar) continue
         if (commandScore > bestScore) {
           best = entry
           bestScore = commandScore
         }
       }
       return best
+    },
+    get threshold() {
+      return bar
     },
     get size() {
       return entries.size

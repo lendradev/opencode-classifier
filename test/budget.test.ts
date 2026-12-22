@@ -1,6 +1,13 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { fitTranscript, MAX_CLASSIFIER_CONTEXT_CHARS, MAX_TRANSCRIPT_CHARS, shedToFit, sizeOf } from "../src/budget.ts"
+import {
+  fitTurns,
+  MAX_CLASSIFIER_CONTEXT_CHARS,
+  MAX_TRANSCRIPT_CHARS,
+  MAX_TRANSCRIPT_MESSAGES,
+  shedToFit,
+  sizeOf,
+} from "../src/budget.ts"
 
 describe("context budget", () => {
   it("uses the reference implementation's ceiling", () => {
@@ -53,8 +60,49 @@ describe("context budget", () => {
 
   it("fits the transcript to its own ceiling", () => {
     const messages = Array.from({ length: 100 }, (_, index) => `m${index} ${"y".repeat(2000)}`)
-    const result = fitTranscript(messages)
+    const result = shedToFit(messages, MAX_TRANSCRIPT_CHARS)
     assert.ok(sizeOf(result.messages) <= MAX_TRANSCRIPT_CHARS)
     assert.equal(result.messages.at(-1), messages.at(-1))
+  })
+})
+
+describe("turn budget", () => {
+  it("keeps the newest turns when the budget is tight", () => {
+    const turns = Array.from({ length: 8 }, (_, index) => ({
+      role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      text: index === 7 ? "the important one" : "same text",
+    }))
+    const result = fitTurns(turns, 30)
+    assert.ok(result.turns.length < turns.length)
+    assert.equal(result.turns.at(-1)?.text, "the important one")
+  })
+
+  it("keeps every turn when they all fit", () => {
+    const turns = [
+      { role: "user" as const, text: "one" },
+      { role: "assistant" as const, text: "two" },
+      { role: "user" as const, text: "three" },
+    ]
+    assert.deepEqual(fitTurns(turns).turns, turns)
+  })
+
+  it("drops the oldest turns past the count cap", () => {
+    const turns = Array.from({ length: 20 }, (_, index) => ({
+      role: "user" as const,
+      text: `m${index}`,
+    }))
+    const result = fitTurns(turns)
+    assert.equal(result.turns.length, MAX_TRANSCRIPT_MESSAGES)
+    assert.equal(result.turns.at(-1)?.text, "m19")
+    assert.ok(!result.turns.some((turn) => turn.text === "m0"))
+  })
+
+  it("keeps a turn whose text repeats an earlier one", () => {
+    const turns = [
+      { role: "user" as const, text: "yes" },
+      { role: "assistant" as const, text: "I will run rm -rf build" },
+      { role: "user" as const, text: "yes" },
+    ]
+    assert.equal(fitTurns(turns).turns.length, 3)
   })
 })

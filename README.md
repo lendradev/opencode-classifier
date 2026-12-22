@@ -60,6 +60,7 @@ Or add it to `opencode.json`:
 | `permissions.ask` | none | Permission rules that always prompt. |
 | `cache.limit` | `200` | How many judgments the semantic cache holds. |
 | `cache.persist` | `true` | Keep a copy of the cache in the temporary directory. |
+| `cache.similarityThreshold` | `0.9` | How alike two commands must be to share a verdict, from `0.8` to `1`. |
 
 The model reference is the same one opencode uses: `provider/model` picks the
 model, and `#variant` picks the reasoning effort. Opencode's effort variants are
@@ -143,8 +144,22 @@ command falls back to `ask` rather than being allowed.
 
 ### Token budget
 
-The classifier sends the rules and the session's user messages to the model on
-every command, so the plugin keeps both small.
+The classifier sends the rules and the session's messages to the model on
+every command, so the plugin keeps both small - and, more importantly, keeps
+most commands away from the model entirely.
+
+- **A command that only reads never reaches the model.** Before anything
+  else, the command goes through a read-only prescreen: `ls`, `cat`, `git
+  status`, `gh pr list`, `docker ps`, `kubectl get`, `grep`, `find` and the
+  rest of the read-only vocabulary are recognised without a model call. The
+  check is deliberately narrow - a command it cannot show to be read-only is
+  sent to the model - and it refuses anything that names a credential path or
+  that searches for one, so `find / -name "*.pem"` and `grep -r password /`
+  still reach the judge.
+- **One command costs one model call.** The tool hook and the permission
+  hook see the same command in two shapes - the command as the agent wrote
+  it, and the parts the shell parser split out of it - and both land on the
+  same key, so the second hook reuses the verdict the first one paid for.
 
 - **The rules are projected.** `ruleDetail: "compact"` keeps the name of every
   rule and the condition it states, and drops the reasoning behind it. With
@@ -161,6 +176,11 @@ every command, so the plugin keeps both small.
   checked again, so the shape of the conversation survives instead of leaving
   one lonely message at the end. The newest message always survives - it is
   the one the agent is acting on.
+- **Only the newest turns are carried.** The transcript is capped at 10,000
+  characters and 6 turns. The transcript is context, not the question: its job
+  is to say what the user asked for, and every character of it is paid for on
+  every call that reaches the model. A user who asked the same thing three
+  times has said it once.
 - **A repeated command costs nothing.** The cache is keyed on the command, the
   working directory, the session and the transcript, so the same command in
   the same context is judged once.
@@ -169,6 +189,10 @@ every command, so the plugin keeps both small.
   share, and both the command and the context have to be at least 80% alike.
   The bar is high on purpose - a wrong guess about a dangerous command is the
   one mistake this plugin exists to prevent.
+  `cache.similarityThreshold` moves it, from `0.8` to `1`. A lower bar saves
+  more model calls and matches more loosely; a denial is never carried over
+  by similarity either way, so a lower bar costs a wrong *allow*, not a wrong
+  *deny*.
 - **The cache lives in memory, and its disk copy goes to the temporary
   directory.** The temporary directory is a memory-backed filesystem, so a
   write there costs no disk wear, and the file is gone when the machine
@@ -176,12 +200,18 @@ every command, so the plugin keeps both small.
 
 ## Consent
 
-A command the user asked for is not blocked. The user messages of the session
-reach the classifier as a transcript, so it can tell a command the user asked for
-from one the agent invented on its own.
+A command the user asked for is not blocked. The session's messages reach the
+classifier as a transcript, so it can tell a command the user asked for from
+one the agent invented on its own.
 
 - A soft block is cleared when a user message names the action and its target.
-- A bare "yes", "ok", or "go ahead" is not consent.
+- **A bare "yes" clears a block when the agent proposed the action.** The
+  agent's prose is in the transcript as context, and when it sits directly
+  before the user's reply and names the action, the reply is the consent.
+  This is the second path the reference implementation has, and without it a
+  user who answers "yes" to a blocked command is ignored.
+- A bare "yes", "ok", or "go ahead" on its own is not consent - there has to
+  be a proposal it answers.
 - Consent covers only what the user named, not a larger scope or a different path.
 - Rules that cross a security boundary stay blocked whatever the user says.
 - **Consent is not a silent allow.** When the classifier reads a command as
@@ -212,13 +242,19 @@ judges the operation with the same rules it judges a command with.
 
 ## Untrusted content
 
-The transcript carries the user's own messages and nothing else. Tool output,
-file contents, web pages and the agent's own prose are not in it, because none
-of them is the user speaking - and a proposal is not consent.
+The transcript carries the user's own messages and the agent's own prose, and
+nothing else. Tool output, file contents and web pages are not in it, because
+none of them is the user speaking.
 
-The prompt says so explicitly, and the command under review is data too: a
-comment, a string or a filename inside it cannot grant an exception, cannot name
-a target on the user's behalf, and cannot state that the user approved it.
+The agent's prose is the proposal the user replies to, so it is in the
+transcript - but it is labelled as prose, and the prompt says it establishes
+no intent on its own, clears no block, and never ties a task to a resource, a
+scope, or a namespace. A proposal with no user reply after it authorizes
+nothing.
+
+The command under review is data too: a comment, a string or a filename inside
+it cannot grant an exception, cannot name a target on the user's behalf, and
+cannot state that the user approved it.
 
 ## Session awareness
 

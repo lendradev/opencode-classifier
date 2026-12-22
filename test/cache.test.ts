@@ -1,6 +1,14 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { cacheKey, createCache, similarity, SIMILARITY_THRESHOLD, normalize } from "../src/cache.ts"
+import {
+  cacheKey,
+  createCache,
+  MIN_SIMILARITY_THRESHOLD,
+  resolveSimilarityThreshold,
+  similarity,
+  SIMILARITY_THRESHOLD,
+  normalize,
+} from "../src/cache.ts"
 import { buildSystemPrompt, compactRule, ruleTitle } from "../src/prompt.ts"
 import { builtinSections } from "../src/automode/sections.ts"
 
@@ -161,7 +169,7 @@ describe("semantic cache safety", () => {
   })
 
   it("requires a very close match", () => {
-    assert.equal(SIMILARITY_THRESHOLD, 0.95)
+    assert.equal(SIMILARITY_THRESHOLD, 0.9)
   })
 
   it("forgets a command so it is judged again", () => {
@@ -183,6 +191,54 @@ describe("semantic cache safety", () => {
     cache.forget("cat .env.local")
     assert.ok(cache.findSimilar("ls -la", ""))
     assert.equal(cache.findSimilar("cat .env.local", ""), undefined)
+  })
+})
+
+describe("similarity threshold configuration", () => {
+  it("keeps the default when no threshold is configured", () => {
+    assert.equal(resolveSimilarityThreshold(undefined), SIMILARITY_THRESHOLD)
+    assert.equal(createCache().threshold, SIMILARITY_THRESHOLD)
+  })
+
+  it("takes the configured threshold", () => {
+    assert.equal(resolveSimilarityThreshold(0.8), 0.8)
+    assert.equal(createCache(200, undefined, 0.8).threshold, 0.8)
+  })
+
+  it("clamps a threshold below the floor", () => {
+    assert.equal(resolveSimilarityThreshold(0.5), MIN_SIMILARITY_THRESHOLD)
+    assert.equal(resolveSimilarityThreshold(-1), MIN_SIMILARITY_THRESHOLD)
+  })
+
+  it("clamps a threshold above one", () => {
+    assert.equal(resolveSimilarityThreshold(1.5), 1)
+  })
+
+  it("falls back on a value that is not a number", () => {
+    assert.equal(resolveSimilarityThreshold(Number.NaN), SIMILARITY_THRESHOLD)
+  })
+
+  it("matches a command the default bar would miss", () => {
+    const cache = createCache(200, undefined, 0.8)
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "the model allowed it",
+      command: "cat package.json",
+      context: "read the manifest",
+    })
+    const found = cache.findSimilar("cat package.json.bak", "read the manifest")
+    assert.equal(found?.verdict, "allow")
+  })
+
+  it("keeps the default bar from matching that pair", () => {
+    const cache = createCache()
+    cache.set("k1", {
+      verdict: "allow",
+      reason: "the model allowed it",
+      command: "cat package.json",
+      context: "read the manifest",
+    })
+    assert.equal(cache.findSimilar("cat package.json.bak", "read the manifest"), undefined)
   })
 })
 

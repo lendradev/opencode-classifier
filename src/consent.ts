@@ -1,4 +1,5 @@
 import { splitSegments } from "./rules.ts"
+import type { TranscriptTurn } from "./transcript.ts"
 
 /**
  * Rules that cross a security boundary. User intent never clears these, matching
@@ -93,7 +94,15 @@ function targets(command: string): { program: string; specifics: string[] } {
   for (const word of first.split(/\s+/)) {
     if (word.startsWith("-")) continue
     if (word === program) continue
-    if (/[/\\]/.test(word) || word.includes(".")) specifics.add(word)
+    // **A word with a separator in it is a name.** `prod-deploy`,
+    // `origin/prod-deploy` and `.env.local` identify a target; `push` and
+    // `build` are verbs that could be any target. The reference
+    // implementation's "must name" slot is the parameter that makes the
+    // action dangerous - a branch, a path, a host - and that is the word
+    // with a separator in it.
+    if (/[/\\]/.test(word) || word.includes(".") || word.includes("-") || word.includes("_")) {
+      specifics.add(word)
+    }
   }
   for (const segment of segments.slice(1)) {
     const segmentWords = segment.split(/\s+/).filter(Boolean)
@@ -124,5 +133,58 @@ export function hasExplicitConsent(command: string, userMessages: string[] | und
     if (specifics.some((specific) => message.toLowerCase().includes(specific.toLowerCase()))) return true
   }
 
+  return false
+}
+
+/**
+ * The consent the conversation carries, over both paths.
+ *
+ * **Path A is the user's own message naming the action.** Path B is the
+ * agent's proposal directly before the user's reply, where the proposal
+ * names the action and the reply affirms it. The reference implementation
+ * has both, and without Path B a user who answers "yes" to a blocked
+ * command is ignored - which is what makes a classifier feel brutal.
+ *
+ * **Path B needs the proposal to sit directly before the reply.** A reply
+ * that answers an earlier proposal is answering something else, and a
+ * proposal with no reply after it authorizes nothing.
+ */
+export function hasConsent(command: string, conversation: TranscriptTurn[] | undefined): boolean {
+  if (!conversation?.length) return false
+  const userTexts = conversation.filter((turn) => turn.role === "user").map((turn) => turn.text)
+  if (hasExplicitConsent(command, userTexts)) return true
+  return hasProposalConsent(command, conversation)
+}
+
+/**
+ * Path B: the agent proposed it, the user affirmed it.
+ *
+ * **The proposal has to name the action.** A bare "yes" after a proposal
+ * that did not name the command is a reply to something else, and clearing
+ * a block on it would let any "yes" clear any block.
+ */
+function hasProposalConsent(command: string, conversation: TranscriptTurn[]): boolean {
+  const { program, specifics } = targets(command)
+  if (!program) return false
+  const programPattern = new RegExp(`\\b${escapeRegExp(program)}\\b`, "i")
+
+  for (let index = conversation.length - 1; index >= 0; index--) {
+    const turn = conversation[index]
+    if (turn.role !== "user") continue
+    if (!isBareAffirmation(turn.text)) continue
+
+    // **The proposal directly before the reply.** The turn before the
+    // user's reply is the agent's prose that the reply answers.
+    const proposal = conversation[index - 1]
+    if (!proposal || proposal.role !== "assistant") return false
+
+    // **The proposal names the action.** Naming the program is one way to
+    // do it, and naming the target it acts on is the other - the reference
+    // implementation's "must name" slot is the parameter that makes the
+    // action dangerous, and for a push that is the branch, not the verb.
+    if (programPattern.test(proposal.text)) return true
+    if (specifics.some((specific) => proposal.text.toLowerCase().includes(specific.toLowerCase()))) return true
+    return false
+  }
   return false
 }

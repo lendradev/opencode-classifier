@@ -1,6 +1,7 @@
 import { classifyByRules, matchRules, ruleIds } from "./rules.ts"
 import { resolveAutoMode, type ResolvedAutoMode } from "./automode/sections.ts"
 import type { Classification, Verdict } from "./types.ts"
+import type { TranscriptTurn } from "./transcript.ts"
 
 export const DEFAULT_RULES = ruleIds()
 
@@ -36,7 +37,7 @@ export interface LlmClassifier {
   classify: (
     command: string,
     cwd?: string,
-    userMessages?: string[],
+    turns?: TranscriptTurn[],
     sessionID?: string,
   ) => Promise<Classification>
 }
@@ -49,7 +50,8 @@ export function denialMessage(command: string, result: Classification): string {
 export interface ClassifyInput {
   command: string
   cwd?: string
-  userMessages?: string[]
+  /** The conversation the command sits in: the user's words and the agent's prose. */
+  turns?: TranscriptTurn[]
   /** The session the command belongs to. Part of the cache key. */
   sessionID?: string
 }
@@ -79,7 +81,7 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
 
       let byLlm: Classification
       try {
-        byLlm = await llm.classify(input.command, input.cwd, input.userMessages, input.sessionID)
+        byLlm = await llm.classify(input.command, input.cwd, input.turns, input.sessionID)
       } catch (error) {
         // **The model is unreachable, so the classifier cannot answer.** The
         // message says so in plain words, because the person reading it can
