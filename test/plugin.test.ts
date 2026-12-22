@@ -298,57 +298,6 @@ describe("semantic cache in the plugin", () => {
   })
 })
 
-describe("read-only prescreen", () => {
-  it("does not call the model for a command that only reads", async () => {
-    let calls = 0
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => {
-      calls++
-      return { text: "<block>no</block>" }
-    })
-    await runTool(hooks, "shell", { command: "ls -la" })
-    await runTool(hooks, "shell", { command: "git status" })
-    assert.equal(calls, 0)
-  })
-
-  it("calls the model for a command that writes", async () => {
-    let calls = 0
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => {
-      calls++
-      return { text: "<block>no</block>" }
-    })
-    await runTool(hooks, "shell", { command: "git push" })
-    assert.equal(calls, 1)
-  })
-
-  it("does not call the model for a read-only command in the permission hook", async () => {
-    let calls = 0
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => {
-      calls++
-      return { text: "<block>no</block>" }
-    })
-    const event: any = { action: "shell", resources: ["cat package.json"], effect: "ask", sessionID: "ses_1" }
-    await hooks.permission[0](event)
-    assert.equal(calls, 0)
-  })
-
-  it("lets a read-only command run without a prompt in auto mode", async () => {
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => ({ text: "<block>no</block>" }))
-    const event: any = { action: "shell", resources: ["ls -la"], effect: "ask", sessionID: "ses_1" }
-    await hooks.permission[0](event)
-    assert.equal(event.effect, "allow")
-  })
-
-  it("asks about a read of a credential file even though it only reads", async () => {
-    let calls = 0
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => {
-      calls++
-      return { text: "<block>no</block>" }
-    })
-    await runTool(hooks, "shell", { command: "cat .env.local" })
-    assert.equal(calls, 1)
-  })
-})
-
 describe("one model call per command", () => {
   it("asks the model once when both hooks see the same command", async () => {
     let calls = 0

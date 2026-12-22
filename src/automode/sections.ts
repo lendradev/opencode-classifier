@@ -27,11 +27,18 @@ export interface ResolvedAutoMode {
   /**
    * How much of each rule goes into the prompt.
    *
-   * **The compact form is the default.** The full soft block section is
-   * sixty thousand characters, and it goes on every command. The compact form
-   * names every rule and keeps the condition it states, which is enough to
-   * stop the model from ignoring a category, and it costs a third of the
-   * tokens.
+   * **The full form is the default.** The reference implementation sends the
+   * whole rule text to its server-side classifier, and it drops a rule that
+   * does not fit rather than shortening it - so the full text is what the
+   * rules are meant to be read as. Measured against the same gateway, the
+   * compact form lost a denial the full form caught: a `systemctl restart`
+   * of a service came back allowed, because the condition that made it
+   * dangerous was in the part the compact form drops.
+   *
+   * **The compact form is still there for a reason.** It is a third of the
+   * tokens, and it names every rule so the model cannot ignore a category.
+   * It is the right choice when the rules do not fit the budget or the
+   * provider cannot cache them.
    */
   ruleDetail: RuleDetail
 }
@@ -146,6 +153,7 @@ export function resolveAutoMode(options: Record<string, any> | undefined): Resol
     hard_deny: mergeSection(raw.hard_deny, base.hard_deny),
     environment: mergeSection(raw.environment, base.environment),
     classifyAllShell: raw.classifyAllShell === true,
-    ruleDetail: raw.ruleDetail === "full" || raw.ruleDetail === "titles" ? raw.ruleDetail : "compact",
+    ruleDetail:
+      raw.ruleDetail === "compact" || raw.ruleDetail === "titles" ? raw.ruleDetail : "full",
   }
 }

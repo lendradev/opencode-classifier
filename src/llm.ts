@@ -1,5 +1,5 @@
 import { buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
-import { commandKey } from "./readonly.ts"
+import { commandKey } from "./command.ts"
 import { cacheKey, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"

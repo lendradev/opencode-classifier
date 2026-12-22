@@ -49,7 +49,7 @@ Or add it to `opencode.json`:
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
 | `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
 | `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed reference CLI, `"builtin"` uses the copy in this package. |
-| `autoMode.ruleDetail` | `"compact"` | `"full"`, `"compact"`, or `"titles"`. How much of each rule goes into the prompt. |
+| `autoMode.ruleDetail` | `"full"` | `"full"`, `"compact"`, or `"titles"`. How much of each rule goes into the prompt. |
 | `autoMode.allow` | `$defaults` | Rules that are always allowed. |
 | `autoMode.soft_deny` | `$defaults` | Rules that user intent can clear. |
 | `autoMode.hard_deny` | `$defaults` | Rules that user intent cannot clear. |
@@ -145,17 +145,8 @@ command falls back to `ask` rather than being allowed.
 ### Token budget
 
 The classifier sends the rules and the session's messages to the model on
-every command, so the plugin keeps both small - and, more importantly, keeps
-most commands away from the model entirely.
+every command, so the plugin keeps both small.
 
-- **A command that only reads never reaches the model.** Before anything
-  else, the command goes through a read-only prescreen: `ls`, `cat`, `git
-  status`, `gh pr list`, `docker ps`, `kubectl get`, `grep`, `find` and the
-  rest of the read-only vocabulary are recognised without a model call. The
-  check is deliberately narrow - a command it cannot show to be read-only is
-  sent to the model - and it refuses anything that names a credential path or
-  that searches for one, so `find / -name "*.pem"` and `grep -r password /`
-  still reach the judge.
 - **One command costs one model call.** The tool hook and the permission
   hook see the same command in two shapes - the command as the agent wrote
   it, and the parts the shell parser split out of it - and both land on the
@@ -163,9 +154,13 @@ most commands away from the model entirely.
 
 - **The rules are projected.** `ruleDetail: "compact"` keeps the name of every
   rule and the condition it states, and drops the reasoning behind it. With
-  the rules the reference CLI ships, the prompt drops from about 22,000 tokens to
-  about 8,000, and every rule is still named, so the model cannot ignore a
+  the rules the reference CLI ships, the prompt drops from about 24,000 tokens to
+  about 9,000, and every rule is still named, so the model cannot ignore a
   category. `"full"` keeps the whole text and `"titles"` keeps only the names.
+  **`"full"` is the default**, because the reference implementation sends the
+  whole rule text to its server-side classifier, and because the compact form
+  measurably loses a denial: against the same gateway, a `systemctl restart`
+  came back allowed under `"compact"` and denied under `"full"`.
 - **A rule that already denies never reaches the model.** In `rules+llm` mode
   the deterministic rules are exact, so there is nothing for the model to add.
   In `llm` mode there are no deterministic rules at all, so every command
@@ -197,6 +192,13 @@ most commands away from the model entirely.
   directory.** The temporary directory is a memory-backed filesystem, so a
   write there costs no disk wear, and the file is gone when the machine
   reboots. Set `cache.persist: false` to keep it in memory only.
+- **The provider's own prompt cache does the rest.** The rules are the same
+  text on every call, so a provider that caches a stable prefix pays for
+  them once. The reference implementation gets this for free because it sends
+  the rules to a server-side classifier; this plugin sends them inline, so
+  the saving depends on the provider. Measured against a gateway that
+  load-balances across accounts, the cache hit rate was around 70-85 percent
+  - the rules were read from cache most of the time, but not every time.
 
 ## Consent
 

@@ -6,7 +6,7 @@ import { createOpencodeLlm } from "./llm.ts"
 import { buildRuleset } from "./automode/permissions.ts"
 import { createCache, defaultCacheFile } from "./cache.ts"
 import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
-import { commandKey, isReadOnly } from "./readonly.ts"
+import { commandKey } from "./command.ts"
 import { collectTurns, type TranscriptTurn } from "./transcript.ts"
 import type { Classification } from "./types.ts"
 
@@ -188,17 +188,6 @@ const plugin: PluginDefinition = {
         // command - so it has to honor the same decision.
         if (approved.has(verdictKey(event.sessionID, parsed.command))) return
 
-        // **A command that only reads does not need a judge.** This is the
-        // read-only prescreen, and it is where most of the token budget is
-        // saved: a session that lists files, greps, and reads manifests runs
-        // dozens of commands that were never in question, and each one would
-        // otherwise carry the whole rule set to the model.
-        //
-        // **The check is on the command alone.** The user's intent cannot
-        // make a read-only command dangerous, and a read-only command cannot
-        // become dangerous because of what the user said about it.
-        if (isReadOnly(parsed.command)) return
-
         const result = await classify(parsed.command, parsed.cwd, event.sessionID)
         if (result.verdict === "deny") {
           throw new Error(denialMessage(parsed.command, result))
@@ -250,22 +239,6 @@ const plugin: PluginDefinition = {
       if (event.action !== "shell") return
       const command = event.resources.join(" | ")
       if (!command) return
-
-      // **A command that only reads does not need a judge.** The same
-      // prescreen the tool hook uses, on the same parts. This is where most
-      // of the token budget is saved: a session that lists files, greps,
-      // and reads manifests runs dozens of commands that were never in
-      // question, and each one would otherwise carry the whole rule set to
-      // the model.
-      if (event.resources.every((resource) => isReadOnly(resource))) {
-        // **In auto mode the command runs without a prompt.** The judge
-        // would have allowed it - a command that only reads matches no rule -
-        // and the point of the prescreen is to reach that answer without
-        // paying for it. Outside auto mode the permission rules the user
-        // configured still decide whether a prompt appears.
-        if (autoMode) event.effect = "allow"
-        return
-      }
 
       // **The user already allowed this command.** The decision belongs to
       // them, and re-asking about the same command after they answered is how
