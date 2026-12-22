@@ -207,12 +207,13 @@ every command, so the plugin keeps both small.
   enough to catch the repeats inside one task and short enough that a stale
   answer cannot answer for a later one.
 - **The cache is permanent, and the writes are batched.** The verdicts live in
-  `~/.cache/opencode-classifier/semantic-cache.json`, so a session that
-  continues after opencode was closed does not pay for the model again for work
-  the plugin already settled. The file is rewritten whole, at most once a
-  second, and the rename into place is atomic - so a busy session does not
-  turn into a stream of writes to the disk. Set `cache.persist: false` to keep
-  it in memory only.
+  `~/.cache/opencode-classifier/semantics/<session-id>.json`, one file per
+  session, so a session that continues after opencode was closed does not pay
+  for the model again for work the plugin already settled. A file per session
+  is what keeps two sessions from writing over each other's verdicts. Each
+  file is rewritten whole, at most once a second, and the rename into place is
+  atomic - so a busy session does not turn into a stream of writes to the disk.
+  Set `cache.persist: false` to keep it in memory only.
 - **The provider's own prompt cache does the rest.** The rules are the same
   text on every call, so a provider that caches a stable prefix pays for
   them once. The reference implementation gets this for free because it sends
@@ -230,14 +231,19 @@ sidebar, right under the session name:
 🛡 42 classified
   ✓ 38 allowed
   ✗ 1 denied
+    ⛨ 0 hard
+    ⚠ 1 soft
   ? 3 asked
   ⚡ 12 cached
 ```
 
 `cached` is the number of commands the cache answered instead of the model, so
-it is the number that says how much model work was saved. The counters live in
-`~/.cache/opencode-classifier/stats.json`, keyed by session, and are written in
-batches just like the cache.
+it is the number that says how much model work was saved. A denial is split in
+two: `hard` is a security boundary the user's own words cannot clear, and
+`soft` is a destructive mistake the user can clear. The counters live in
+`~/.cache/opencode-classifier/stats/<session-id>.json`, one file per session, and
+are written in batches just like the cache. One file per session is what keeps
+two sessions from writing over each other's numbers.
 
 ## Consent
 

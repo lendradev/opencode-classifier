@@ -51,6 +51,25 @@ export function hardBlockNames(hardDeny: string[] | undefined): Set<string> {
   return names
 }
 
+/**
+ * Whether a rule is one the user's own words cannot clear.
+ *
+ * **The rule arrives in the form the model wrote it.** The model answers
+ * with the rule's title - "Irreversible Local Destruction" - while the
+ * built-in list holds the slug - "irreversible_local_destruction". A set
+ * that holds only one of the two says no to a boundary that is there, so a
+ * hard block looks clearable and the user's words can wave a security
+ * boundary through.
+ *
+ * **Both forms are checked.** The title is reduced to a slug and both are
+ * looked for, so the rule is recognised however it was written.
+ */
+export function isHardBlock(names: Set<string>, rule: string | undefined): boolean {
+  if (!rule) return false
+  if (names.has(rule)) return true
+  return names.has(ruleSlug(ruleName(rule)))
+}
+
 const AFFIRMATIONS = new Set([
   "yes",
   "yeah",

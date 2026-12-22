@@ -1,10 +1,10 @@
 import type { Plugin } from "@opencode/plugin"
 import { createClassifier, denialMessage, resolveOptions } from "./classifier.ts"
-import { hardBlockNames, hasConsent } from "./consent.ts"
+import { hardBlockNames, hasConsent, isHardBlock } from "./consent.ts"
 import { fitTurns } from "./budget.ts"
 import { createOpencodeLlm } from "./llm.ts"
 import { buildRuleset } from "./automode/permissions.ts"
-import { createCache, defaultCacheFile } from "./cache.ts"
+import { createCache, defaultCacheDir } from "./cache.ts"
 import { Stats } from "./stats.ts"
 import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
 import { commandKey } from "./command.ts"
@@ -60,7 +60,7 @@ const plugin: PluginDefinition = {
     const cacheOptions = (ctx.options as any)?.cache ?? {}
     const semantic = createCache(
       typeof cacheOptions.limit === "number" ? cacheOptions.limit : undefined,
-      cacheOptions.persist === false ? undefined : defaultCacheFile(),
+      cacheOptions.persist === false ? undefined : defaultCacheDir(),
       typeof cacheOptions.similarityThreshold === "number" ? cacheOptions.similarityThreshold : undefined,
       typeof cacheOptions.ttlMs === "number" ? cacheOptions.ttlMs : undefined,
     )
@@ -178,7 +178,7 @@ const plugin: PluginDefinition = {
 
       // A command the user explicitly asked for is not blocked, unless it crosses a
       // security boundary that no user intent can authorize.
-      if (result.verdict !== "allow" && result.rule && !hardBlock.has(result.rule)) {
+      if (result.verdict !== "allow" && result.rule && !isHardBlock(hardBlock, result.rule)) {
         const conversation = sessionID ? await turns(sessionID) : undefined
         if (hasConsent(command, conversation)) {
           // **Consent is not a silent allow.** The user asked for the command in
@@ -193,7 +193,12 @@ const plugin: PluginDefinition = {
       // **The counters know what the verdict was.** The verdict itself is
       // counted once per command; a later presentation of the same verdict
       // from the cache is counted as a hit.
-      stats.record(sessionID, result.verdict)
+      //
+      // **A denial is counted by what it is.** A hard denial is a security
+      // boundary the user's words cannot clear, and a soft one is a
+      // destructive mistake the user can clear - two different things to have
+      // happened, so they get two counters.
+      stats.record(sessionID, result.verdict, false, result.verdict === "deny" && isHardBlock(hardBlock, result.rule))
       // **A near match in the semantic cache is a hit too.** The command was
       // never in the map - it was answered from a command that looked like
       // it - so it needs a verdict of its own and a hit of its own.

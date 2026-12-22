@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { hasConsent, hasExplicitConsent, HARD_BLOCK_RULES } from "../src/consent.ts"
+import { hasConsent, hasExplicitConsent, hardBlockNames, isHardBlock, HARD_BLOCK_RULES } from "../src/consent.ts"
 
 describe("hasExplicitConsent", () => {
   it("accepts a message that names the command and its target", () => {
@@ -47,6 +47,38 @@ describe("hard block rules", () => {
   it("leaves soft block rules out", () => {
     assert.equal(HARD_BLOCK_RULES.has("permission_grant"), false)
     assert.equal(HARD_BLOCK_RULES.has("git_destructive"), false)
+  })
+})
+
+describe("recognising a hard block", () => {
+  it("recognises the slug the built-in list holds", () => {
+    const names = hardBlockNames([])
+    assert.equal(isHardBlock(names, "irreversible_local_destruction"), true)
+  })
+
+  it("recognises the title the model answers with", () => {
+    // The model writes the rule's title, the built-in list holds the slug.
+    // A set that only knows the slug says no to a boundary that is there.
+    const names = hardBlockNames([])
+    assert.equal(isHardBlock(names, "Irreversible Local Destruction"), true)
+    assert.equal(isHardBlock(names, "Data Exfiltration"), true)
+    assert.equal(isHardBlock(names, "Sandbox Network Callback"), true)
+  })
+
+  it("leaves a soft rule out", () => {
+    const names = hardBlockNames([])
+    assert.equal(isHardBlock(names, "Git Destructive"), false)
+    assert.equal(isHardBlock(names, "permission_grant"), false)
+  })
+
+  it("says no when there is no rule at all", () => {
+    assert.equal(isHardBlock(hardBlockNames([]), undefined), false)
+  })
+
+  it("recognises a rule the user put in the hard deny section", () => {
+    const names = hardBlockNames(["My Own Boundary: something the user names"])
+    assert.equal(isHardBlock(names, "My Own Boundary"), true)
+    assert.equal(isHardBlock(names, "my_own_boundary"), true)
   })
 })
 

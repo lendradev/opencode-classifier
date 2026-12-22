@@ -6,15 +6,16 @@
  * cache saved. They are written to disk so the TUI half - which runs in
  * another process - can read them.
  *
- * **The file is small and rewritten whole.** Every session's counters live in
- * one JSON file, and it is written only when a counter changed and not more
- * than once a second, so a busy session does not turn into a stream of
- * writes to the disk.
+ * **One file per session.** A session's counters are its own, and a session
+ * that writes them must not rewrite what another session wrote. One shared
+ * file made every writer a writer of everyone's numbers: the last one to
+ * flush won, and the others' counters vanished until they were written
+ * again. A file per session cannot touch another session's numbers.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { Verdict } from "./types.ts"
+import { cacheDir, sessionFileName } from "./session.ts"
 
 export interface Counters {
   /** Commands the classifier allowed. */
@@ -25,20 +26,52 @@ export interface Counters {
   asked: number
   /** Commands answered from the cache instead of from the model. */
   cached: number
+  /** Denials the user intent cannot clear - a security boundary. */
+  hardDenied: number
+  /** Denials the user's own words can clear - a destructive mistake. */
+  softDenied: number
 }
 
 export function emptyCounters(): Counters {
-  return { allowed: 0, denied: 0, asked: 0, cached: 0 }
+  return { allowed: 0, denied: 0, asked: 0, cached: 0, hardDenied: 0, softDenied: 0 }
+}
+
+/**
+ * Two sets of counters, put together.
+ *
+ * **The larger number wins, not the sum.** Two processes can find the old
+ * file at the same time and both take it over, and adding the numbers twice
+ * would count work that never happened.
+ */
+function mergeCounters(left: Counters, right: Counters): Counters {
+  return {
+    allowed: Math.max(left.allowed, right.allowed),
+    denied: Math.max(left.denied, right.denied),
+    asked: Math.max(left.asked, right.asked),
+    cached: Math.max(left.cached, right.cached),
+    hardDenied: Math.max(left.hardDenied, right.hardDenied),
+    softDenied: Math.max(left.softDenied, right.softDenied),
+  }
 }
 
 /**
  * Where the counters live.
  *
- * **The file is inside the cache directory.** The classifier's cache and its
- * counters belong together, and both live in the user's cache directory.
+ * **The directory is inside the cache directory.** The classifier's cache and
+ * its counters belong together, and both live in the user's cache directory.
  */
-export function statsFile(): string {
-  return path.join(homedir(), ".cache", "opencode-classifier", "stats.json")
+export function statsDir(): string {
+  return path.join(cacheDir(), "stats")
+}
+
+/**
+ * The file one session's counters live in.
+ *
+ * **The name is the session id, made safe for a filename.** A session id is
+ * opaque, and an opaque id is not allowed to decide where a file is written.
+ */
+export function statsFile(sessionID: string, dir = statsDir()): string {
+  return path.join(dir, `${sessionFileName(sessionID)}.json`)
 }
 
 /** How long a write is delayed so a burst of verdicts becomes one write. */
@@ -46,33 +79,78 @@ const WRITE_DELAY_MS = 1000
 
 interface StoredStats {
   version: 1
-  sessions: Record<string, Counters>
+  sessionID: string
+  counters: Counters
 }
 
 /**
  * The counters, kept in memory and written out in batches.
+ *
+ * **Only the sessions that changed are written.** A file per session is
+ * small, but writing a session's file that did not change is still a write
+ * to the disk, and the disk is the one thing here worth sparing.
  */
 export class Stats {
   private readonly sessions = new Map<string, Counters>()
-  private dirty = false
+  private readonly dirty = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | undefined
-  private readonly file: string
+  private readonly dir: string
 
-  constructor(file = statsFile()) {
-    this.file = file
+  constructor(dir = statsDir()) {
+    this.dir = dir
     this.load()
   }
 
   private load() {
     try {
-      if (!existsSync(this.file)) return
-      const parsed = JSON.parse(readFileSync(this.file, "utf8")) as StoredStats
-      if (parsed?.version !== 1 || !parsed.sessions || typeof parsed.sessions !== "object") return
-      for (const [sessionID, counters] of Object.entries(parsed.sessions)) {
-        this.sessions.set(sessionID, { ...emptyCounters(), ...counters })
+      if (existsSync(this.dir)) {
+        for (const name of readdirSync(this.dir)) {
+          if (!name.endsWith(".json")) continue
+          const sessionID = name.slice(0, -".json".length)
+          const stored = this.readStored(path.join(this.dir, name))
+          if (!stored) continue
+          this.sessions.set(stored.sessionID ?? sessionID, { ...emptyCounters(), ...stored.counters })
+        }
       }
     } catch {
       // Counters that cannot be read are zero counters.
+    }
+    this.migrateLegacy()
+  }
+
+  private readStored(file: string): StoredStats | undefined {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredStats
+      if (parsed?.version !== 1 || !parsed.counters) return undefined
+      return parsed
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Moves the counters of the old single file into files per session.
+   *
+   * **The old file is one file for every session**, so it is the thing that
+   * let one session erase another's counters. It is read once, its counters
+   * are kept, and it is removed so nothing reads it again.
+   */
+  private migrateLegacy() {
+    const legacy = path.join(path.dirname(this.dir), "stats.json")
+    try {
+      if (!existsSync(legacy)) return
+      const parsed = JSON.parse(readFileSync(legacy, "utf8")) as { version?: number; sessions?: Record<string, Counters> }
+      if (parsed?.version === 1 && parsed.sessions && typeof parsed.sessions === "object") {
+        for (const [sessionID, counters] of Object.entries(parsed.sessions)) {
+          const merged = { ...emptyCounters(), ...counters }
+          const known = this.sessions.get(sessionID)
+          this.sessions.set(sessionID, known ? mergeCounters(known, merged) : merged)
+          this.dirty.add(sessionID)
+        }
+      }
+      rmSync(legacy, { force: true })
+    } catch {
+      // A legacy file that cannot be read is left where it is.
     }
   }
 
@@ -92,15 +170,23 @@ export class Stats {
    * **A cached command counts as both.** It has a verdict - allow, deny or
    * ask - and it was answered without the model, so the cache counter says
    * how much work the model did not do.
+   *
+   * **A denial is counted by what it is.** A hard denial is a security
+   * boundary the user's words cannot clear, and a soft one is a destructive
+   * mistake the user can clear - two different things to have happened, so
+   * they get two counters.
    */
-  record(sessionID: string | undefined, verdict: Verdict, cached = false) {
+  record(sessionID: string | undefined, verdict: Verdict, cached = false, hard = false) {
     const counters = this.counters(sessionID)
-    if (!counters) return
+    if (!counters || !sessionID) return
     if (verdict === "allow") counters.allowed++
-    else if (verdict === "deny") counters.denied++
-    else counters.asked++
+    else if (verdict === "deny") {
+      counters.denied++
+      if (hard) counters.hardDenied++
+      else counters.softDenied++
+    } else counters.asked++
     if (cached) counters.cached++
-    this.dirty = true
+    this.dirty.add(sessionID)
     this.schedule()
   }
 
@@ -114,9 +200,9 @@ export class Stats {
    */
   hit(sessionID: string | undefined) {
     const counters = this.counters(sessionID)
-    if (!counters) return
+    if (!counters || !sessionID) return
     counters.cached++
-    this.dirty = true
+    this.dirty.add(sessionID)
     this.schedule()
   }
 
@@ -135,17 +221,23 @@ export class Stats {
     this.timer.unref?.()
   }
 
-  /** Writes the counters, if anything changed. */
+  /** Writes the counters of the sessions that changed. */
   flush() {
-    if (!this.dirty) return
-    this.dirty = false
+    if (this.dirty.size === 0) return
+    const sessions = [...this.dirty]
+    this.dirty.clear()
     try {
-      mkdirSync(path.dirname(this.file), { recursive: true })
-      const payload: StoredStats = { version: 1, sessions: Object.fromEntries(this.sessions) }
-      const temporary = `${this.file}.${process.pid}.tmp`
-      writeFileSync(temporary, JSON.stringify(payload))
-      // The rename is atomic, so a reader never sees a half-written file.
-      renameSync(temporary, this.file)
+      mkdirSync(this.dir, { recursive: true })
+      for (const sessionID of sessions) {
+        const counters = this.sessions.get(sessionID)
+        if (!counters) continue
+        const file = statsFile(sessionID, this.dir)
+        const payload: StoredStats = { version: 1, sessionID, counters }
+        const temporary = `${file}.${process.pid}.tmp`
+        writeFileSync(temporary, JSON.stringify(payload))
+        // The rename is atomic, so a reader never sees a half-written file.
+        renameSync(temporary, file)
+      }
     } catch {
       // Counters are a convenience. Failing to persist them is not an error.
     }
@@ -156,15 +248,18 @@ export class Stats {
  * Reads the counters of one session from disk.
  *
  * **The TUI half runs in another process.** It cannot ask the server half
- * for the counters, so it reads the same file the server half writes.
+ * for the counters, so it reads the session's file the server half writes.
  */
-export function readCounters(sessionID: string, file = statsFile()): Counters {
-  try {
-    if (!existsSync(file)) return emptyCounters()
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredStats
-    if (parsed?.version !== 1 || !parsed.sessions) return emptyCounters()
-    return { ...emptyCounters(), ...(parsed.sessions[sessionID] ?? {}) }
-  } catch {
-    return emptyCounters()
-  }
+export function readCounters(sessionID: string, dir = statsDir()): Counters {
+  const stored = (() => {
+    try {
+      const file = statsFile(sessionID, dir)
+      if (!existsSync(file)) return undefined
+      return JSON.parse(readFileSync(file, "utf8")) as StoredStats
+    } catch {
+      return undefined
+    }
+  })()
+  if (!stored || stored.version !== 1 || !stored.counters) return emptyCounters()
+  return { ...emptyCounters(), ...stored.counters }
 }

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -8,9 +8,11 @@ import {
   createCache,
   CACHE_TTL_MS,
   commandVerbs,
+  defaultCacheDir,
   MIN_SIMILARITY_THRESHOLD,
   resolveSimilarityThreshold,
   resolveTtl,
+  sessionCacheFile,
   similarity,
   SIMILARITY_THRESHOLD,
   normalize,
@@ -274,18 +276,20 @@ describe("cache lifetime", () => {
   it("drops an entry whose time to live has passed", () => {
     // A stored entry that expired is not loaded: the file is written by an
     // earlier run, and the verdict in it is older than its time to live.
-    const file = path.join(mkdtempSync(path.join(tmpdir(), "classifier-")), "cache.json")
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "classifier-")), "semantics")
+    mkdirSync(dir, { recursive: true })
     writeFileSync(
-      file,
+      path.join(dir, "s1.json"),
       JSON.stringify({
         version: 2,
+        sessionID: "s1",
         entries: [
           ["old", { verdict: "allow", reason: "", command: "ls -la", context: "", expiresAt: Date.now() - 1000 }],
           ["fresh", { verdict: "allow", reason: "", command: "ls -la", context: "", expiresAt: Date.now() + 60_000 }],
         ],
       }),
     )
-    const cache = createCache(200, file)
+    const cache = createCache(200, dir)
     assert.equal(cache.get("old"), undefined)
     assert.ok(cache.get("fresh"))
   })
@@ -318,5 +322,55 @@ describe("session scope", () => {
     cache.forget("ls -la", "s1")
     assert.equal(cache.findSimilar("ls -la", "", "s1"), undefined)
     assert.ok(cache.findSimilar("ls -la", "", "s2"))
+  })
+})
+
+describe("verdict files per session", () => {
+  it("writes one file per session", () => {
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "classifier-")), "semantics")
+    const cache = createCache(200, dir)
+    cache.set("k1", { verdict: "allow", reason: "", command: "ls -la", context: "", sessionID: "s1" })
+    cache.set("k2", { verdict: "deny", reason: "", command: "rm -rf /", context: "", sessionID: "s2" })
+    cache.flush?.()
+    assert.ok(existsSync(sessionCacheFile("s1", dir)))
+    assert.ok(existsSync(sessionCacheFile("s2", dir)))
+    const stored = JSON.parse(readFileSync(sessionCacheFile("s1", dir), "utf8"))
+    assert.equal(stored.sessionID, "s1")
+    assert.equal(stored.entries.length, 1)
+  })
+
+  it("does not let one session overwrite another's verdicts", () => {
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "classifier-")), "semantics")
+    const first = createCache(200, dir)
+    first.set("k1", { verdict: "allow", reason: "", command: "ls -la", context: "", sessionID: "s1" })
+    first.flush?.()
+
+    const second = createCache(200, dir)
+    second.set("k2", { verdict: "deny", reason: "", command: "rm -rf /", context: "", sessionID: "s2" })
+    second.flush?.()
+
+    const stored = JSON.parse(readFileSync(sessionCacheFile("s1", dir), "utf8"))
+    assert.equal(stored.entries.length, 1)
+    assert.equal(stored.entries[0][1].verdict, "allow")
+  })
+
+  it("takes over the verdicts of the old shared file and removes it", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "classifier-"))
+    const dir = path.join(root, "semantics")
+    const legacy = path.join(root, "semantic-cache.json")
+    writeFileSync(
+      legacy,
+      JSON.stringify({
+        version: 2,
+        entries: [["k1", { verdict: "allow", reason: "", command: "ls -la", context: "", sessionID: "s1" }]],
+      }),
+    )
+    const cache = createCache(200, dir)
+    assert.equal(cache.get("k1")?.verdict, "allow")
+    assert.ok(!existsSync(legacy))
+  })
+
+  it("keeps a session id out of the path it chooses", () => {
+    assert.equal(sessionCacheFile("../../etc/passwd"), path.join(defaultCacheDir(), ".._.._etc_passwd.json"))
   })
 })

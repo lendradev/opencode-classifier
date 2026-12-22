@@ -13,21 +13,17 @@
  */
 import type { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, onCleanup } from "solid-js"
-import { readCounters, type Counters } from "./stats.ts"
+import { emptyCounters, readCounters, type Counters } from "./stats.ts"
 
 type PluginDefinition = Plugin.Definition
 
 /** How often the counters are re-read. The other half writes them in batches. */
 const TICK_MS = 1000
 
-function empty(): Counters {
-  return { allowed: 0, denied: 0, asked: 0, cached: 0 }
-}
-
 const plugin: PluginDefinition = {
   id: "opencode-classifier",
   async setup(ctx) {
-    const [counters, setCounters] = createSignal<Counters>(empty())
+    const [counters, setCounters] = createSignal<Counters>(emptyCounters())
 
     const currentSessionID = () => {
       const route = ctx.ui.router.current()
@@ -37,7 +33,7 @@ const plugin: PluginDefinition = {
     const refresh = () => {
       const sessionID = currentSessionID()
       if (!sessionID) {
-        setCounters(empty())
+        setCounters(emptyCounters())
         return
       }
       setCounters(readCounters(sessionID))
@@ -62,6 +58,8 @@ const plugin: PluginDefinition = {
             <text fg="gray">{`🛡 ${total} classified`}</text>
             <text fg="green">{`  ✓ ${value.allowed} allowed`}</text>
             <text fg="red">{`  ✗ ${value.denied} denied`}</text>
+            <text fg="red">{`    ⛨ ${value.hardDenied} hard`}</text>
+            <text fg="red">{`    ⚠ ${value.softDenied} soft`}</text>
             <text fg="yellow">{`  ? ${value.asked} asked`}</text>
             <text fg="cyan">{`  ⚡ ${value.cached} cached`}</text>
           </box>

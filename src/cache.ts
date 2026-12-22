@@ -1,8 +1,3 @@
-import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import path from "node:path"
-
 /**
  * The classifier's memory of what it already judged.
  *
@@ -15,6 +10,11 @@ import path from "node:path"
  * command the plugin already ran the model on. A command the rules deny never
  * reaches the model at all, so nothing is remembered about it.
  */
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { cacheDir, sessionFileName } from "./session.ts"
+
 export interface CacheEntry {
   verdict: "allow" | "ask" | "deny"
   reason: string
@@ -33,6 +33,8 @@ export interface SemanticCache {
   get: (key: string) => CacheEntry | undefined
   set: (key: string, entry: CacheEntry) => void
   clear: () => void
+  /** Writes the pending verdicts out, so a reader in another process sees them. */
+  flush: () => void
   /** Looks for an entry that is similar enough to stand in for the key. */
   findSimilar: (command: string, context: string, sessionID?: string) => CacheEntry | undefined
   /** Forgets the entries for a command, so the next attempt is judged again. */
@@ -172,11 +174,10 @@ export function similarity(left: string, right: string): number {
   const a = normalize(left)
   const b = normalize(right)
   if (a === b) return 1
-  if (!a.length || !b.length) return 0
 
   const pairsA = bigrams(a)
   const pairsB = bigrams(b)
-  if (!pairsA.size || !pairsB.size) return 0
+  if (pairsA.size === 0 || pairsB.size === 0) return 0
 
   let shared = 0
   for (const pair of pairsA) {
@@ -214,28 +215,41 @@ export function cacheKey(parts: {
 }
 
 /**
- * Where the cache lives when it is written to disk.
+ * Where the verdicts live when they are written to disk.
  *
- * **The disk copy is permanent.** The verdicts are the plugin's memory of
- * what it already judged, and throwing them away at every restart means
- * paying for the model again for work the plugin already settled. The file
- * lives in the user's cache directory, next to the counters.
+ * **One file per session.** A session's verdicts are its own, and a session
+ * that writes them must not rewrite what another session wrote. One shared
+ * file made every writer a writer of everyone's verdicts: the last one to
+ * flush won, and the others' entries vanished until they were written again.
+ *
+ * **The verdicts are permanent.** They are the plugin's memory of what it
+ * already judged, and throwing them away at every restart means paying for
+ * the model again for work the plugin already settled.
  */
-export function defaultCacheFile(): string {
-  return path.join(homedir(), ".cache", "opencode-classifier", "semantic-cache.json")
+export function defaultCacheDir(): string {
+  return path.join(cacheDir(), "semantics")
 }
+
+/** The file one session's verdicts live in. */
+export function sessionCacheFile(sessionID: string, dir = defaultCacheDir()): string {
+  return path.join(dir, `${sessionFileName(sessionID)}.json`)
+}
+
+/** The file the verdicts of a command with no session live in. */
+const SHARED_SESSION = "_shared"
 
 interface StoredCache {
   version: 2
+  sessionID: string
   entries: Array<[string, CacheEntry]>
 }
 
 /**
  * A cache held in memory, with a copy on disk.
  *
- * **The memory is the working set and the file is the durable one.** A lookup
- * never touches the disk, so the cache costs a read in RAM; the file is
- * written in batches so a busy session does not turn into a stream of
+ * **The memory is the working set and the files are the durable ones.** A
+ * lookup never touches the disk, so the cache costs a read in RAM; the files
+ * are written in batches so a busy session does not turn into a stream of
  * writes.
  *
  * **The entries expire.** A verdict that is older than the time to live is
@@ -245,7 +259,7 @@ interface StoredCache {
  * **The disk copy is best-effort.** A failure to read or write it never
  * stops the plugin.
  */
-export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, threshold?: number, ttlMs?: number): SemanticCache {
+export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, threshold?: number, ttlMs?: number): SemanticCache {
   const entries = new Map<string, CacheEntry>()
   const bar = resolveSimilarityThreshold(threshold)
   const ttl = resolveTtl(ttlMs)
@@ -256,34 +270,68 @@ export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, thr
     entries.delete(key)
   }
 
+  const sessionOf = (entry: CacheEntry) => entry.sessionID ?? SHARED_SESSION
+
   const load = () => {
-    if (!file) return
+    if (!dir) return
     try {
-      if (!existsSync(file)) return
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredCache
-      if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) return
-      const now = Date.now()
-      for (const [key, entry] of parsed.entries) {
-        if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
-        entries.set(key, entry)
+      if (existsSync(dir)) {
+        const now = Date.now()
+        for (const name of readdirSync(dir)) {
+          if (!name.endsWith(".json")) continue
+          const parsed = JSON.parse(readFileSync(path.join(dir, name), "utf8")) as StoredCache
+          if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) continue
+          for (const [key, entry] of parsed.entries) {
+            if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
+            entries.set(key, entry)
+          }
+        }
       }
     } catch {
       // A cache that cannot be read is an empty cache.
     }
+    migrateLegacy()
+  }
+
+  /**
+   * Moves the verdicts of the old shared file into files per session.
+   *
+   * **The old file was one file for every session**, so it is the thing that
+   * let one session erase another's verdicts. It is read once, its entries
+   * are kept, and it is removed so nothing reads it again.
+   */
+  const migrateLegacy = () => {
+    if (!dir) return
+    const legacy = path.join(path.dirname(dir), "semantic-cache.json")
+    try {
+      if (!existsSync(legacy)) return
+      const parsed = JSON.parse(readFileSync(legacy, "utf8")) as StoredCache
+      if (parsed?.version === 2 && Array.isArray(parsed.entries)) {
+        const now = Date.now()
+        for (const [key, entry] of parsed.entries) {
+          if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
+          if (!entries.has(key)) entries.set(key, entry)
+        }
+      }
+      rmSync(legacy, { force: true })
+    } catch {
+      // A legacy file that cannot be read is left where it is.
+    }
   }
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined
-  let dirty = false
+  const dirty = new Set<string>()
 
-  const write = () => {
-    if (!file) return
-    dirty = false
+  const write = (session: string) => {
+    if (!dir) return
     try {
-      mkdirSync(path.dirname(file), { recursive: true })
+      mkdirSync(dir, { recursive: true })
       const payload: StoredCache = {
         version: 2,
-        entries: [...entries.entries()],
+        sessionID: session,
+        entries: [...entries.entries()].filter(([, entry]) => sessionOf(entry) === session),
       }
+      const file = sessionCacheFile(session, dir)
       const temporary = `${file}.${process.pid}.tmp`
       writeFileSync(temporary, JSON.stringify(payload))
       // The rename is atomic, so a reader never sees a half-written file.
@@ -294,15 +342,23 @@ export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, thr
   }
 
   /** The write is batched: a burst of verdicts becomes one write. */
-  const save = () => {
-    if (!file) return
-    dirty = true
+  const save = (session: string) => {
+    if (!dir) return
+    dirty.add(session)
     if (saveTimer) return
     saveTimer = setTimeout(() => {
       saveTimer = undefined
-      if (dirty) write()
+      flush()
     }, 1000)
     saveTimer.unref?.()
+  }
+
+  /** Writes the pending verdicts out. */
+  const flush = () => {
+    if (!dir || dirty.size === 0) return
+    const sessions = [...dirty]
+    dirty.clear()
+    for (const one of sessions) write(one)
   }
 
   load()
@@ -329,12 +385,21 @@ export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, thr
         if (oldest.done) break
         entries.delete(oldest.value)
       }
-      save()
+      save(sessionOf(stamped))
     },
     clear() {
       entries.clear()
-      save()
+      dirty.clear()
+      if (!dir) return
+      try {
+        for (const name of readdirSync(dir)) {
+          if (name.endsWith(".json")) rmSync(path.join(dir, name), { force: true })
+        }
+      } catch {
+        // The cache is an optimization. Failing to clear it is not an error.
+      }
     },
+    flush,
     forget(command, sessionID) {
       // **A command the user declined is judged again.** The entry is dropped
       // so the next attempt reaches the model with the user's new answer in
@@ -347,7 +412,7 @@ export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, thr
         entries.delete(key)
         changed = true
       }
-      if (changed) save()
+      if (changed && sessionID !== undefined) save(sessionID)
     },
     findSimilar(command, context, sessionID) {
       let best: CacheEntry | undefined
