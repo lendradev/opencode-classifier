@@ -34,12 +34,21 @@ Or add it to `opencode.json`:
       "package": "opencode-classifier",
       "options": {
         "mode": "rules+llm",
-        "llm": { "model": "devrouter/claude-sonnet-5-5#medium" }
+        "llm": { "model": "devrouter/claude-sonnet-5-5#medium" },
+        "cache": {
+          "similarityThreshold": 0.8,
+          "ttlMs": 300000
+        }
       }
     }
   ]
 }
 ```
+
+`cache.similarityThreshold` is how alike two commands must be to share a
+verdict, from `0.8` to `1`. `cache.ttlMs` is how long a cached verdict stays
+usable, from `30000` to `300000`. Both are optional - the defaults are `0.8`
+and five minutes.
 
 ## Configure
 
@@ -58,9 +67,10 @@ Or add it to `opencode.json`:
 | `permissions.allow` | none | Permission rules that run without asking. |
 | `permissions.deny` | none | Permission rules that never run. |
 | `permissions.ask` | none | Permission rules that always prompt. |
-| `cache.limit` | `200` | How many judgments the semantic cache holds. |
-| `cache.persist` | `true` | Keep a copy of the cache in the temporary directory. |
-| `cache.similarityThreshold` | `0.9` | How alike two commands must be to share a verdict, from `0.8` to `1`. |
+| `cache.limit` | unlimited | How many judgments the semantic cache holds. |
+| `cache.persist` | `true` | Keep a copy of the cache on disk. |
+| `cache.similarityThreshold` | `0.8` | How alike two commands must be to share a verdict, from `0.8` to `1`. |
+| `cache.ttlMs` | `300000` | How long a cached verdict stays usable, from `30000` to `300000`. |
 
 The model reference is the same one opencode uses: `provider/model` picks the
 model, and `#variant` picks the reasoning effort. Opencode's effort variants are
@@ -182,16 +192,27 @@ every command, so the plugin keeps both small.
 - **A command written almost the same way is judged the same way.** The cache
   also looks for a near match: it compares the character pairs two commands
   share, and both the command and the context have to be at least 80% alike.
-  The bar is high on purpose - a wrong guess about a dangerous command is the
-  one mistake this plugin exists to prevent.
-  `cache.similarityThreshold` moves it, from `0.8` to `1`. A lower bar saves
-  more model calls and matches more loosely; a denial is never carried over
-  by similarity either way, so a lower bar costs a wrong *allow*, not a wrong
-  *deny*.
-- **The cache lives in memory, and its disk copy goes to the temporary
-  directory.** The temporary directory is a memory-backed filesystem, so a
-  write there costs no disk wear, and the file is gone when the machine
-  reboots. Set `cache.persist: false` to keep it in memory only.
+  `cache.similarityThreshold` moves the bar, from `0.8` to `1`. A lower bar
+  saves more model calls and matches more loosely; a denial is never carried
+  over by similarity either way, so a lower bar costs a wrong *allow*, not a
+  wrong *deny*.
+- **The verbs have to match too.** A character score does not know what a
+  command does. `cat .env.local` and `mv .env.local .env.cache` are alike in
+  their characters and opposites in what they do, so a near match with a
+  different verb is not a match at all.
+- **A cached verdict expires.** `cache.ttlMs` sets how long a verdict stays
+  usable, from 30 seconds to 5 minutes. A verdict is about the conversation it
+  was made in, and a conversation moves on: the same command an hour later is a
+  different act and deserves a fresh look. The default of 5 minutes is long
+  enough to catch the repeats inside one task and short enough that a stale
+  answer cannot answer for a later one.
+- **The cache is permanent, and the writes are batched.** The verdicts live in
+  `~/.cache/opencode-classifier/semantic-cache.json`, so a session that
+  continues after opencode was closed does not pay for the model again for work
+  the plugin already settled. The file is rewritten whole, at most once a
+  second, and the rename into place is atomic - so a busy session does not
+  turn into a stream of writes to the disk. Set `cache.persist: false` to keep
+  it in memory only.
 - **The provider's own prompt cache does the rest.** The rules are the same
   text on every call, so a provider that caches a stable prefix pays for
   them once. The reference implementation gets this for free because it sends
@@ -199,6 +220,24 @@ every command, so the plugin keeps both small.
   the saving depends on the provider. Measured against a gateway that
   load-balances across accounts, the cache hit rate was around 70-85 percent
   - the rules were read from cache most of the time, but not every time.
+
+## Sidebar
+
+The plugin's TUI half shows what the classifier did, at the top of the
+sidebar, right under the session name:
+
+```
+🛡 42 classified
+  ✓ 38 allowed
+  ✗ 1 denied
+  ? 3 asked
+  ⚡ 12 cached
+```
+
+`cached` is the number of commands the cache answered instead of the model, so
+it is the number that says how much model work was saved. The counters live in
+`~/.cache/opencode-classifier/stats.json`, keyed by session, and are written in
+batches just like the cache.
 
 ## Consent
 

@@ -67,7 +67,14 @@ export function createOpencodeLlm(
         model: ref ? `${ref.providerID}/${ref.id}` : "",
       })
       const cached = cache?.get(key)
-      if (cached) return cached
+      if (cached) {
+        return {
+          verdict: cached.verdict,
+          reason: cached.reason,
+          ...(cached.rule ? { rule: cached.rule } : {}),
+          cached: true,
+        }
+      }
 
       // **A command that is written almost the same way is judged the same
       // way.** The match is mechanical - the character pairs two commands
@@ -86,6 +93,7 @@ export function createOpencodeLlm(
           verdict: similar.verdict,
           reason: similar.reason,
           ...(similar.rule ? { rule: similar.rule } : {}),
+          cached: true,
         }
       }
 

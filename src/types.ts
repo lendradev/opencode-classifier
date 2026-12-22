@@ -4,6 +4,14 @@ export interface Classification {
   verdict: Verdict
   reason: string
   rule?: string
+  /**
+   * True when the verdict came from the cache instead of from the model.
+   *
+   * **The counters need to know.** A command the cache answered is a command
+   * the model did not see, and that is the number that says how much work
+   * the cache saved.
+   */
+  cached?: boolean
 }
 
 export interface ClassifierOptions {

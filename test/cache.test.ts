@@ -1,10 +1,16 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import {
   cacheKey,
   createCache,
+  CACHE_TTL_MS,
+  commandVerbs,
   MIN_SIMILARITY_THRESHOLD,
   resolveSimilarityThreshold,
+  resolveTtl,
   similarity,
   SIMILARITY_THRESHOLD,
   normalize,
@@ -162,14 +168,18 @@ describe("semantic lookup", () => {
 describe("semantic cache safety", () => {
   it("does not match a rename with a read", () => {
     // The pair that produced a stale denial: reading a file and renaming it
-    // score alike enough at eighty percent to share a verdict.
+    // score alike in their characters, but they are different acts.
     const read = "cd /mnt/workstation/projects/personal/web-apps/smartkas && cat .env.local | head -2"
     const rename = 'cd /mnt/workstation/projects/personal/web-apps/smartkas && mv .env.local .env.cache && ls -la .env.cache && echo "moved"'
-    assert.ok(similarity(read, rename) < SIMILARITY_THRESHOLD)
+    assert.notDeepEqual(commandVerbs(read), commandVerbs(rename))
+
+    const cache = createCache()
+    cache.set("k1", { verdict: "deny", reason: "it was denied", command: read, context: "read it" })
+    assert.equal(cache.findSimilar(rename, "read it"), undefined)
   })
 
-  it("requires a very close match", () => {
-    assert.equal(SIMILARITY_THRESHOLD, 0.9)
+  it("requires a close match", () => {
+    assert.equal(SIMILARITY_THRESHOLD, 0.8)
   })
 
   it("forgets a command so it is judged again", () => {
@@ -201,8 +211,8 @@ describe("similarity threshold configuration", () => {
   })
 
   it("takes the configured threshold", () => {
-    assert.equal(resolveSimilarityThreshold(0.8), 0.8)
-    assert.equal(createCache(200, undefined, 0.8).threshold, 0.8)
+    assert.equal(resolveSimilarityThreshold(0.9), 0.9)
+    assert.equal(createCache(200, undefined, 0.9).threshold, 0.9)
   })
 
   it("clamps a threshold below the floor", () => {
@@ -218,8 +228,8 @@ describe("similarity threshold configuration", () => {
     assert.equal(resolveSimilarityThreshold(Number.NaN), SIMILARITY_THRESHOLD)
   })
 
-  it("matches a command the default bar would miss", () => {
-    const cache = createCache(200, undefined, 0.8)
+  it("matches a command at the default bar", () => {
+    const cache = createCache()
     cache.set("k1", {
       verdict: "allow",
       reason: "the model allowed it",
@@ -230,8 +240,8 @@ describe("similarity threshold configuration", () => {
     assert.equal(found?.verdict, "allow")
   })
 
-  it("keeps the default bar from matching that pair", () => {
-    const cache = createCache()
+  it("keeps a higher bar from matching that pair", () => {
+    const cache = createCache(200, undefined, 0.95)
     cache.set("k1", {
       verdict: "allow",
       reason: "the model allowed it",
@@ -239,6 +249,51 @@ describe("similarity threshold configuration", () => {
       context: "read the manifest",
     })
     assert.equal(cache.findSimilar("cat package.json.bak", "read the manifest"), undefined)
+  })
+})
+
+describe("cache lifetime", () => {
+  it("keeps an entry for five minutes by default", () => {
+    assert.equal(CACHE_TTL_MS, 300_000)
+    assert.equal(resolveTtl(undefined), CACHE_TTL_MS)
+  })
+
+  it("never lets an entry live longer than five minutes", () => {
+    assert.equal(resolveTtl(600_000), CACHE_TTL_MS)
+  })
+
+  it("never lets an entry live less than thirty seconds", () => {
+    assert.equal(resolveTtl(1_000), 30_000)
+    assert.equal(resolveTtl(0), 30_000)
+  })
+
+  it("falls back on a value that is not a number", () => {
+    assert.equal(resolveTtl(Number.NaN), CACHE_TTL_MS)
+  })
+
+  it("drops an entry whose time to live has passed", () => {
+    // A stored entry that expired is not loaded: the file is written by an
+    // earlier run, and the verdict in it is older than its time to live.
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "classifier-")), "cache.json")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 2,
+        entries: [
+          ["old", { verdict: "allow", reason: "", command: "ls -la", context: "", expiresAt: Date.now() - 1000 }],
+          ["fresh", { verdict: "allow", reason: "", command: "ls -la", context: "", expiresAt: Date.now() + 60_000 }],
+        ],
+      }),
+    )
+    const cache = createCache(200, file)
+    assert.equal(cache.get("old"), undefined)
+    assert.ok(cache.get("fresh"))
+  })
+
+  it("keeps an entry in the cache while it is fresh", () => {
+    const cache = createCache()
+    cache.set("k1", { verdict: "allow", reason: "", command: "ls -la", context: "" })
+    assert.equal(cache.get("k1")?.verdict, "allow")
   })
 })
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
 
 /**
@@ -25,6 +25,8 @@ export interface CacheEntry {
   context: string
   /** The session the judgment was made in. */
   sessionID?: string
+  /** When the entry stops being usable, in milliseconds since the epoch. */
+  expiresAt?: number
 }
 
 export interface SemanticCache {
@@ -41,21 +43,47 @@ export interface SemanticCache {
 }
 
 /**
+ * The verbs a command runs.
+ *
+ * **A similarity score does not know what a command does.** `cat .env.local`
+ * and `mv .env.local .env.cache` are alike in their characters and opposites
+ * in what they do, so the verbs are compared separately - and a command that
+ * acts in a different way than the one it is matched against is not the same
+ * act, whatever its characters look like.
+ *
+ * **Only the verbs are compared, not the arguments.** A command that names a
+ * different file is still the same act, and `cat a.txt` and `cat b.txt` are
+ * the same kind of thing to do. The redirection is not a verb either - it is
+ * where the output goes, not what the command does.
+ */
+export function commandVerbs(command: string): string[] {
+  const verbs = new Set<string>()
+  for (const part of normalize(command).split(" | ")) {
+    const words = part.split(" ").filter(Boolean)
+    // A redirection is not an act, and neither is the word before it.
+    const verb = words.find((word) => !word.startsWith(">") && !word.startsWith("<")) ?? ""
+    if (!verb || verb.startsWith(">") || verb.startsWith("<")) continue
+    if (verb === "2" || verb === "1") continue
+    verbs.add(verb)
+  }
+  return [...verbs].sort()
+}
+
+/**
  * How close two commands have to be to share a verdict.
  *
- * **Ninety percent, because a cached denial is a verdict on a command the
- * model never saw.** The bar has to clear the difference between two
- * commands that differ by a path, a flag, or a verb. At eighty percent,
- * `cat .env.local` and `mv .env.local .env.cache` scored 0.815 - so the
- * denial for reading the file was reused for renaming it, and the message
- * named a command the agent never ran. At ninety, that pair does not match:
- * it scores 0.815, below the bar.
+ * **Eighty percent, because a session that runs the same kind of command
+ * over and over pays for the model every time.** The bar still has to clear
+ * the difference between two commands that differ by a path, a flag, or a
+ * verb: `cat .env.local` and `mv .env.local .env.cache` score 0.815, so at
+ * eighty percent a read and a rename are the same act - which is why a
+ * denial is never carried over by similarity, and why the entry that keeps
+ * the verdict is only allowed to live for a few minutes.
  *
- * **The threshold is configurable.** A session that asks for the same kind of
- * command over and over pays for the model every time, and the bar that
- * protects it is the one the user can raise or lower.
+ * **The threshold is configurable.** The bar that protects the cache is the
+ * one the user can raise or lower.
  */
-export const SIMILARITY_THRESHOLD = 0.9
+export const SIMILARITY_THRESHOLD = 0.8
 
 /**
  * The lowest threshold the configuration may set.
@@ -68,11 +96,20 @@ export const SIMILARITY_THRESHOLD = 0.9
  * **A denial is never carried over by similarity.** That rule lives in the
  * classifier, not here: only an allowance or a question is reused, because a
  * wrong allowance costs one more question while a wrong denial stops work
- * the user asked for. An allowance carried over at the floor can still let a
- * rename of a secret file through, so the default sits at ninety and the
- * floor is the user's own choice to make.
+ * the user asked for.
  */
 export const MIN_SIMILARITY_THRESHOLD = 0.8
+
+/**
+ * How long a cached verdict stays usable, in milliseconds.
+ *
+ * **Five minutes.** A verdict is about the conversation it was made in, and
+ * a conversation moves on: the same command an hour later is a different act
+ * and deserves a fresh look. Five minutes is long enough to catch the
+ * repeats inside one task and short enough that a stale answer cannot
+ * answer for a later one.
+ */
+export const CACHE_TTL_MS = 300_000
 
 /**
  * The threshold a session runs with.
@@ -86,6 +123,18 @@ export function resolveSimilarityThreshold(value?: number): number {
   if (value < MIN_SIMILARITY_THRESHOLD) return MIN_SIMILARITY_THRESHOLD
   if (value > 1) return 1
   return value
+}
+
+/**
+ * How long a cached verdict stays usable.
+ *
+ * **A configuration below the floor is lifted to it.** Zero would mean every
+ * entry is dead on arrival, which is a cache that never hits.
+ */
+export function resolveTtl(value?: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return CACHE_TTL_MS
+  if (value < 30_000) return 30_000
+  return Math.min(value, CACHE_TTL_MS)
 }
 
 /**
@@ -167,46 +216,55 @@ export function cacheKey(parts: {
 /**
  * Where the cache lives when it is written to disk.
  *
- * **The disk copy lives in the temporary directory.** It is scratch data -
- * it is worthless once the session ends and it must never land on the
- * internal drive. The temporary directory is a memory-backed filesystem on
- * this machine, so a write there costs no disk wear.
+ * **The disk copy is permanent.** The verdicts are the plugin's memory of
+ * what it already judged, and throwing them away at every restart means
+ * paying for the model again for work the plugin already settled. The file
+ * lives in the user's cache directory, next to the counters.
  */
 export function defaultCacheFile(): string {
-  // **The file is per process.** Two opencode processes sharing one file
-  // would overwrite each other's copy. The judgments themselves are already
-  // tagged with their session, so a file that outlives one process still
-  // cannot answer for another.
-  return path.join(tmpdir(), "opencode-classifier", `semantic-cache-${process.pid}.json`)
+  return path.join(homedir(), ".cache", "opencode-classifier", "semantic-cache.json")
 }
 
 interface StoredCache {
-  version: 1
+  version: 2
   entries: Array<[string, CacheEntry]>
 }
 
 /**
- * A bounded cache, held in memory.
+ * A cache held in memory, with a copy on disk.
  *
- * **The bound keeps the memory small.** A long session makes many commands,
- * and the cache is only worth keeping the recent ones: the same command
- * twice in a row is the common case, and that is what the cache catches.
+ * **The memory is the working set and the file is the durable one.** A lookup
+ * never touches the disk, so the cache costs a read in RAM; the file is
+ * written in batches so a busy session does not turn into a stream of
+ * writes.
  *
- * **The disk copy is optional and best-effort.** It exists so a cache can
- * survive a restart. A failure to read or write it never stops the plugin.
+ * **The entries expire.** A verdict that is older than the time to live is
+ * not an answer to the command in front of the classifier now, so it is
+ * dropped rather than served.
+ *
+ * **The disk copy is best-effort.** A failure to read or write it never
+ * stops the plugin.
  */
-export function createCache(limit = 200, file?: string, threshold?: number): SemanticCache {
+export function createCache(limit = Number.POSITIVE_INFINITY, file?: string, threshold?: number, ttlMs?: number): SemanticCache {
   const entries = new Map<string, CacheEntry>()
   const bar = resolveSimilarityThreshold(threshold)
+  const ttl = resolveTtl(ttlMs)
+
+  const alive = (entry: CacheEntry) => entry.expiresAt === undefined || entry.expiresAt > Date.now()
+
+  const drop = (key: string) => {
+    entries.delete(key)
+  }
 
   const load = () => {
     if (!file) return
     try {
       if (!existsSync(file)) return
       const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredCache
-      if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return
+      if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) return
+      const now = Date.now()
       for (const [key, entry] of parsed.entries) {
-        if (entries.size >= limit) break
+        if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
         entries.set(key, entry)
       }
     } catch {
@@ -214,34 +272,58 @@ export function createCache(limit = 200, file?: string, threshold?: number): Sem
     }
   }
 
-  const save = () => {
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let dirty = false
+
+  const write = () => {
     if (!file) return
+    dirty = false
     try {
       mkdirSync(path.dirname(file), { recursive: true })
       const payload: StoredCache = {
-        version: 1,
+        version: 2,
         entries: [...entries.entries()],
       }
-      writeFileSync(file, JSON.stringify(payload))
+      const temporary = `${file}.${process.pid}.tmp`
+      writeFileSync(temporary, JSON.stringify(payload))
+      // The rename is atomic, so a reader never sees a half-written file.
+      renameSync(temporary, file)
     } catch {
       // The cache is an optimization. Failing to persist it is not an error.
     }
+  }
+
+  /** The write is batched: a burst of verdicts becomes one write. */
+  const save = () => {
+    if (!file) return
+    dirty = true
+    if (saveTimer) return
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined
+      if (dirty) write()
+    }, 1000)
+    saveTimer.unref?.()
   }
 
   load()
 
   return {
     get(key) {
-      if (!entries.has(key)) return undefined
+      const entry = entries.get(key)
+      if (!entry) return undefined
+      if (!alive(entry)) {
+        drop(key)
+        return undefined
+      }
       // Re-insert so the most recently used entry is the last one to go.
-      const entry = entries.get(key)!
       entries.delete(key)
       entries.set(key, entry)
       return entry
     },
     set(key, entry) {
+      const stamped: CacheEntry = { ...entry, expiresAt: Date.now() + ttl }
       if (entries.has(key)) entries.delete(key)
-      entries.set(key, entry)
+      entries.set(key, stamped)
       while (entries.size > limit) {
         const oldest = entries.keys().next()
         if (oldest.done) break
@@ -270,7 +352,12 @@ export function createCache(limit = 200, file?: string, threshold?: number): Sem
     findSimilar(command, context, sessionID) {
       let best: CacheEntry | undefined
       let bestScore = bar
-      for (const entry of entries.values()) {
+      for (const [key, entry] of [...entries.entries()]) {
+        // **An entry that expired is not an answer any more.**
+        if (!alive(entry)) {
+          entries.delete(key)
+          continue
+        }
         // **A judgment stays inside its session.** The context a command is
         // judged in is the conversation it came from, and an answer reached
         // in another session is an answer the user never gave here.
@@ -282,6 +369,11 @@ export function createCache(limit = 200, file?: string, threshold?: number): Sem
         if (commandScore < bestScore) continue
         const contextScore = similarity(entry.context, context)
         if (contextScore < bar) continue
+        // **The verbs have to match too.** Two commands that act in different
+        // ways are different acts, however alike their characters are.
+        const verbs = commandVerbs(command)
+        const entryVerbs = commandVerbs(entry.command)
+        if (verbs.join(" ") !== entryVerbs.join(" ")) continue
         if (commandScore > bestScore) {
           best = entry
           bestScore = commandScore

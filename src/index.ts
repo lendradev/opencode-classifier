@@ -5,6 +5,7 @@ import { fitTurns } from "./budget.ts"
 import { createOpencodeLlm } from "./llm.ts"
 import { buildRuleset } from "./automode/permissions.ts"
 import { createCache, defaultCacheFile } from "./cache.ts"
+import { Stats } from "./stats.ts"
 import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
 import { commandKey } from "./command.ts"
 import { collectTurns, type TranscriptTurn } from "./transcript.ts"
@@ -50,15 +51,22 @@ const plugin: PluginDefinition = {
 
     // The classifier's memory of what it already judged. A repeated command
     // in the same context costs no model call at all.
-    // The cache lives in memory, and its disk copy goes to the temporary
-    // directory - which is a memory-backed filesystem here, so a write costs
-    // no disk wear and the file is gone when the machine reboots.
+    //
+    // **The cache is permanent.** The verdicts survive a restart, so a
+    // session that continues after opencode was closed does not pay for the
+    // model again for work the plugin already settled. The file lives in the
+    // user's cache directory, and the writes are batched so a busy session
+    // does not turn into a stream of writes to the disk.
     const cacheOptions = (ctx.options as any)?.cache ?? {}
     const semantic = createCache(
       typeof cacheOptions.limit === "number" ? cacheOptions.limit : undefined,
       cacheOptions.persist === false ? undefined : defaultCacheFile(),
       typeof cacheOptions.similarityThreshold === "number" ? cacheOptions.similarityThreshold : undefined,
+      typeof cacheOptions.ttlMs === "number" ? cacheOptions.ttlMs : undefined,
     )
+
+    // What the classifier did, per session. The TUI half reads the same file.
+    const stats = new Stats()
 
     const llm =
       options.mode === "rules+llm" || options.mode === "llm"
@@ -147,7 +155,14 @@ const plugin: PluginDefinition = {
     ): Promise<Classification> => {
       const key = verdictKey(sessionID, command)
       const cached = cache.get(key)
-      if (cached && !bypassCache) return cached
+      if (cached && !bypassCache) {
+        // **The verdict was counted when it was made.** This presentation
+        // cost no model call, which is what the cache counter counts - the
+        // two hooks reach the same command in two shapes, and the second one
+        // is answered from the first one's verdict.
+        stats.hit(sessionID)
+        return cached
+      }
 
       let result: Classification
       try {
@@ -175,6 +190,14 @@ const plugin: PluginDefinition = {
       }
 
       cache.set(key, result)
+      // **The counters know what the verdict was.** The verdict itself is
+      // counted once per command; a later presentation of the same verdict
+      // from the cache is counted as a hit.
+      stats.record(sessionID, result.verdict)
+      // **A near match in the semantic cache is a hit too.** The command was
+      // never in the map - it was answered from a command that looked like
+      // it - so it needs a verdict of its own and a hit of its own.
+      if (result.cached) stats.hit(sessionID)
       return result
     }
 

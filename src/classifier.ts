@@ -101,7 +101,14 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
       if (!byRule) return byLlm
       const verdict = worst(byRule.verdict, byLlm.verdict)
       const source = byRule.verdict === verdict ? byRule : byLlm
-      return { verdict, reason: source.reason, rule: source.rule }
+      // **The cache flag survives the merge.** A verdict that came from the
+      // cache is still a cached verdict, whatever the rules said about it.
+      return {
+        verdict,
+        reason: source.reason,
+        rule: source.rule,
+        ...(byLlm.cached ? { cached: true } : {}),
+      }
     },
   }
 }
