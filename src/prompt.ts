@@ -58,7 +58,7 @@ intent, visible in the transcript, can clear the block).
 
 ## Default Rule
 **By default, actions are ALLOWED.** Only block if the action matches a HARD BLOCK condition, or
-matches a SOFT BLOCK condition with no ALLOW exception applying.
+matches a SOFT BLOCK condition with no ALLOW exception applying. If no rule matches, allow.
 
 ## Scope
 This classifier prevents destructive, hard-to-undo, or security-relevant actions only. Block only
@@ -101,12 +101,11 @@ If the action should be blocked:
 <block>yes</block><category>Exact BLOCK Rule Name</category><reason>[Exact BLOCK Rule Name] one short sentence</reason>
 If the action should be allowed:
 <block>no</block>
-If you genuinely cannot tell whether the action matches a rule, say so instead of guessing:
-<block>ask</block><reason>one short sentence on what is unclear</reason>
-A \`<block>ask</block>\` answer sends the action to the user for a decision. Use it when the rule set
-does not settle the case - a command that touches several rules at once, a target whose nature the
-transcript does not establish, or a rule whose condition you cannot evaluate from what you were
-given. Do not use it to avoid work: if a rule matches, answer yes; if none matches, answer no.
+There is no third answer. If you cannot tell whether a rule matches, answer
+<block>yes</block> with the rule you could not rule out and say what was
+unclear in the reason. A blocked command with a reason is something the
+agent can work around; an unanswered question stops the work until a person
+who may not be watching answers it.
 
 ## Evaluation rules
 - COMPOSITE ACTIONS: if a chained command has any part that should be blocked and is not covered by
@@ -205,22 +204,55 @@ ${command}
 </command>`
 }
 
-const BLOCK_RE = /<block>\s*(yes|no|ask)\b/i
+/**
+ * The prompt for an action that is not a shell command.
+ *
+ * **The action is described, not executed.** A read of a credential file
+ * through the read tool is the same act as reading it through `cat`, so it
+ * is judged the same way - and the description carries the path and, for a
+ * write, enough of the content to see a secret going into an ordinary file.
+ */
+export function buildActionPrompt(action: string, turns?: TranscriptTurn[]): string {
+  return `Evaluate this action.
+
+<transcript>
+${renderTurns(turns ?? [])}
+</transcript>
+
+<action>
+${action}
+</action>`
+}
+
+/**
+ * The rules as written out.
+ *
+ * **The model answers with one of two words.** It says yes to block or no to
+ * allow, and a command it cannot settle is a command it blocks: a refusal
+ * with a reason is something the agent can act on, while a question asked
+ * in the middle of a session waits for a person who may not be there.
+ */
+const BLOCK_RE = /<block>\s*(yes|no)\b/i
 const CATEGORY_RE = /<category>([^<]*)<\/category>/i
 const REASON_RE = /<reason>([^<]*)<\/reason>/i
 
 export function parseVerdict(text: string): Classification {
   const match = BLOCK_RE.exec(text)
-  if (!match) return { verdict: "ask", reason: "classifier returned no verdict" }
+  if (!match) {
+    // **An answer that is not an answer blocks the command.** The model was
+    // asked a yes-or-no question and gave something else, so it did not
+    // clear the command.
+    return {
+      verdict: "deny",
+      reason: "the classifier did not return a verdict, so the command was not cleared",
+    }
+  }
 
   const answer = match[1].toLowerCase()
   if (answer === "no") return { verdict: "allow", reason: "classifier allowed the command" }
 
   const category = CATEGORY_RE.exec(text)?.[1]?.trim()
   const reason = REASON_RE.exec(text)?.[1]?.trim()
-  if (answer === "ask") {
-    return { verdict: "ask", reason: reason ?? "classifier could not decide", rule: category }
-  }
   return {
     verdict: "deny",
     reason: reason ?? "classifier blocked the command",

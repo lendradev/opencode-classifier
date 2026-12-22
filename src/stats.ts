@@ -20,20 +20,18 @@ import { cacheDir, sessionFileName } from "./session.ts"
 export interface Counters {
   /** Commands the classifier allowed. */
   allowed: number
-  /** Commands the classifier denied. */
+  /** Commands the classifier blocked. */
   denied: number
-  /** Commands the classifier could not settle, so the person decided. */
-  asked: number
   /** Commands answered from the cache instead of from the model. */
   cached: number
-  /** Denials the user intent cannot clear - a security boundary. */
+  /** Blocks the user's own words cannot clear - a security boundary. */
   hardDenied: number
-  /** Denials the user's own words can clear - a destructive mistake. */
+  /** Blocks the user's own words can clear - a destructive mistake. */
   softDenied: number
 }
 
 export function emptyCounters(): Counters {
-  return { allowed: 0, denied: 0, asked: 0, cached: 0, hardDenied: 0, softDenied: 0 }
+  return { allowed: 0, denied: 0, cached: 0, hardDenied: 0, softDenied: 0 }
 }
 
 /**
@@ -47,7 +45,6 @@ function mergeCounters(left: Counters, right: Counters): Counters {
   return {
     allowed: Math.max(left.allowed, right.allowed),
     denied: Math.max(left.denied, right.denied),
-    asked: Math.max(left.asked, right.asked),
     cached: Math.max(left.cached, right.cached),
     hardDenied: Math.max(left.hardDenied, right.hardDenied),
     softDenied: Math.max(left.softDenied, right.softDenied),
@@ -167,11 +164,11 @@ export class Stats {
   /**
    * Records one command.
    *
-   * **A cached command counts as both.** It has a verdict - allow, deny or
-   * ask - and it was answered without the model, so the cache counter says
-   * how much work the model did not do.
+   * **A cached command counts as both.** It has a verdict - allow or deny -
+   * and it was answered without the model, so the cache counter says how
+   * much work the model did not do.
    *
-   * **A denial is counted by what it is.** A hard denial is a security
+   * **A block is counted by what it is.** A hard block is a security
    * boundary the user's words cannot clear, and a soft one is a destructive
    * mistake the user can clear - two different things to have happened, so
    * they get two counters.
@@ -180,11 +177,11 @@ export class Stats {
     const counters = this.counters(sessionID)
     if (!counters || !sessionID) return
     if (verdict === "allow") counters.allowed++
-    else if (verdict === "deny") {
+    else {
       counters.denied++
       if (hard) counters.hardDenied++
       else counters.softDenied++
-    } else counters.asked++
+    }
     if (cached) counters.cached++
     this.dirty.add(sessionID)
     this.schedule()

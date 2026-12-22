@@ -10,8 +10,20 @@ sees the command string, not its output, and answers with a verdict.
 | Verdict | Effect |
 |---|---|
 | `allow` | The command runs. |
-| `ask` | The command waits for your approval. |
 | `deny` | The command is blocked with a message naming the rule that matched. |
+
+There is no third answer. The reference classifier does not have one either:
+it blocks with a reason, and the agent reads that reason and finds a safer
+way. A question asked in the middle of a session waits for a person who may
+not be there, and a command that is neither allowed nor refused is a command
+that ran unchecked.
+
+A block comes in two kinds, and the user's own words clear only one:
+
+- **A hard block** is a security boundary - the user's words cannot clear it.
+- **A soft block** is a destructive mistake the user is allowed to authorise.
+  Naming the action in the transcript clears it, the same way the reference
+  implementation clears it.
 
 ## Install
 
@@ -136,9 +148,10 @@ If the model cannot be reached, the classifier says so:
 > The classifier is currently unavailable, so it could not judge this command.
 > Please try again later.
 
-The command waits instead of running, and the message is deliberately not an
-approval request - the person reading it needs to know that the judge is down
-rather than that the agent is asking.
+The command is blocked instead of running, and the message is deliberately not
+an approval request - the person reading it needs to know that the judge is
+down rather than that the agent is asking. The agent reads the reason and
+waits, or tries again later; it is not asked to guess.
 
 ### rules+llm
 
@@ -147,10 +160,12 @@ the reference auto mode classifier: HARD BLOCK rules cross a security boundary,
 SOFT BLOCK rules are destructive mistakes that explicit user intent can clear.
 The model answers with `<block>yes</block>` or `<block>no</block>`.
 
-The stricter verdict wins: a rule denial is never overridden by an LLM allow.
+A hard rule denial is never overridden by an LLM allow. A soft rule is a
+mistake the user's words can clear, so the model still gets to look at it -
+the model read the transcript and may see a reason the rule could not.
 
-When the model cannot be reached, the rule verdict still stands and an undecided
-command falls back to `ask` rather than being allowed.
+When the model cannot be reached, the command is blocked. A rule that said
+nothing dangerous is not a clearance: the rule said no, not yes.
 
 ### Token budget
 
@@ -174,7 +189,9 @@ every command, so the plugin keeps both small.
 - **A rule that already denies never reaches the model.** In `rules+llm` mode
   the deterministic rules are exact, so there is nothing for the model to add.
   In `llm` mode there are no deterministic rules at all, so every command
-  costs one model call.
+  costs one model call. A soft rule is the exception: it is a mistake the
+  user's words can clear, so the model still reads the transcript and may see
+  a reason the rule could not.
 - **The transcript is fitted to the budget.** The ceiling is 256,000
   characters for the whole classifier context, and the transcript is fitted to
   it. When it does not fit, the history is shed in halves and the size is
@@ -230,15 +247,14 @@ sidebar, right under the session name:
 ```
 🛡 42 classified
   ✓ 38 allowed
-  ✗ 1 denied
-    ⛨ 0 hard
-    ⚠ 1 soft
-  ? 3 asked
+  ✗ 4 blocked
+    ⛨ 1 hard
+    ⚠ 3 soft
   ⚡ 12 cached
 ```
 
 `cached` is the number of commands the cache answered instead of the model, so
-it is the number that says how much model work was saved. A denial is split in
+it is the number that says how much model work was saved. A block is split in
 two: `hard` is a security boundary the user's own words cannot clear, and
 `soft` is a destructive mistake the user can clear. The counters live in
 `~/.cache/opencode-classifier/stats/<session-id>.json`, one file per session, and
@@ -261,9 +277,29 @@ one the agent invented on its own.
   be a proposal it answers.
 - Consent covers only what the user named, not a larger scope or a different path.
 - Rules that cross a security boundary stay blocked whatever the user says.
-- **Consent is not a silent allow.** When the classifier reads a command as
-  dangerous and the user asked for it in words, the person still gets the last
-  word through the permission prompt.
+- **Consent clears the soft block outright.** There is nobody else to ask: a
+  prompt in the middle of a session waits for a person who may not be
+  watching, and a block the user already authorised is just work that stops.
+
+## Tool calls
+
+Every tool call that touches the machine is judged, not only shell commands.
+
+- **A tool call is an action, and it is judged as one.** Reading a credential
+  file through the `read` tool is the same act as reading it through `cat`,
+  so the classifier sees it the same way. The action is described - the tool,
+  the thing it acts on, and for a write enough of the content to see a
+  secret going into an ordinary file - and it is judged with the same rules
+  a command is judged with.
+- **The tools that are judged:** `read`, `write`, `edit`, `patch`, `glob`,
+  `grep`, `list`, `webfetch` and `websearch`.
+- **A tool call that changes nothing is not judged.** A todo list or a
+  question touches nothing outside the session, so there is nothing to
+  judge and nothing to pay a model for.
+- **A tool call is cached like a command.** The same read of the same file in
+  the same context is judged once.
+- **A shell command and a tool call are two acts.** `cat a.ts` and a read of
+  `a.ts` are different keys, so they are judged separately.
 
 ## File operations
 
@@ -275,17 +311,19 @@ Read, write and edit are judged too, not only shell commands.
   example and one in the home directory is usually real, so location counts
   as much as the name.
 - **A protected path is never a quiet write.** `/etc`, `/boot`, `/bin`,
-  `/sbin`, `/usr`, `/proc` and `/sys` are asked about, and a shell startup
+  `/sbin`, `/usr`, `/proc` and `/sys` are blocked, and a shell startup
   file or an `authorized_keys` file is persistence that outlives the session.
 - **The content of a write is judged.** A private key, an AWS key id, a
-  GitHub token, a Slack token or a `password = ...` assignment is asked about
+  GitHub token, a Slack token or a `password = ...` assignment is blocked
   wherever it is written - the permission request carries the path but not
   the text, so the content is checked at the tool call.
-- **A file operation is a question, not a denial.** The user may have meant
-  it, and the plugin has no way to know, so it goes to the person.
+- **A file operation is a block, not a question.** The agent reaching for a
+  credential file is the thing these rules are about, and a block the agent
+  can read is something it can work around.
 
-In `llm` mode these path and content patterns do not run at all. The model
-judges the operation with the same rules it judges a command with.
+The path and content patterns are a floor, not a ceiling: the model sees the
+same rules on top of them, so a path the pattern missed can still be blocked
+by the model - and a path the pattern caught is blocked either way.
 
 ## Untrusted content
 

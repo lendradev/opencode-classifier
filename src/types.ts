@@ -1,9 +1,28 @@
-export type Verdict = "allow" | "ask" | "deny"
+/**
+ * The two verdicts.
+ *
+ * **There is no third answer.** The reference classifier does not have one
+ * either: it blocks with a reason, and the agent reads that reason and
+ * finds a safer way. A question asked in the middle of a session waits for
+ * a person who may not be there, and a command that is neither allowed nor
+ * refused is a command that ran unchecked.
+ */
+export type Verdict = "allow" | "deny"
 
 export interface Classification {
   verdict: Verdict
   reason: string
   rule?: string
+  /**
+   * True when the block is a soft one - a destructive mistake the user's own
+   * words can clear.
+   *
+   * **The difference is carried here, not in the verdict.** A hard block is
+   * a security boundary; a soft block is a mistake the user is allowed to
+   * authorise. Both block the command, but only the soft one the user's
+   * consent clears.
+   */
+  soft?: boolean
   /**
    * True when the verdict came from the cache instead of from the model.
    *

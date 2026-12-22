@@ -73,23 +73,23 @@ describe("written content", () => {
 })
 
 describe("file operation", () => {
-  it("asks about reading a credential file", () => {
+  it("blocks reading a credential file", () => {
     const result = classifyFileOperation({ action: "read", path: "/home/lendra/.aws/credentials" })
-    assert.equal(result?.verdict, "ask")
+    assert.equal(result?.verdict, "deny")
   })
 
-  it("asks about writing a credential file", () => {
+  it("blocks writing a credential file", () => {
     const result = classifyFileOperation({ action: "edit", path: "/home/lendra/.ssh/id_rsa" })
-    assert.equal(result?.verdict, "ask")
+    assert.equal(result?.verdict, "deny")
   })
 
-  it("asks about writing a private key", () => {
+  it("blocks writing a private key", () => {
     const result = classifyFileOperation({
       action: "edit",
       path: "/tmp/project/notes.txt",
       content: "-----BEGIN OPENSSH PRIVATE KEY-----",
     })
-    assert.equal(result?.verdict, "ask")
+    assert.equal(result?.verdict, "deny")
     assert.equal(result?.rule, "credential_materialization")
   })
 

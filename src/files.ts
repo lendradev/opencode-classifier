@@ -140,23 +140,24 @@ export function contentConcern(content: string | undefined): { rule: string; rea
 /**
  * The verdict for a file operation.
  *
- * **A read is asked about, a write is asked about.** Reading a credential file
- * and writing one are both the agent reaching for something it was not given,
- * so both go to the person. The rules that a read cannot cross are the ones
- * about destruction, so a read never produces a denial on its own.
+ * **A read of a credential file is refused, a write of one is refused.** The
+ * agent reaching for something it was not given is the thing these rules
+ * are about, and a refusal the agent can see is something it can work
+ * around. The rules that a read cannot cross are the ones about
+ * destruction, so a read never produces a denial on its own.
  */
 export function classifyFileOperation(
   operation: FileOperation,
   cwd?: string,
-): { verdict: "allow" | "ask"; rule?: string; reason: string } | undefined {
+): { verdict: "deny"; rule?: string; reason: string } | undefined {
   const pathIssue = pathConcern(operation.path, cwd)
   const contentIssue = operation.action === "edit" ? contentConcern(operation.content) : undefined
 
   if (contentIssue) {
-    return { verdict: "ask", rule: contentIssue.rule, reason: contentIssue.reason }
+    return { verdict: "deny", rule: contentIssue.rule, reason: contentIssue.reason }
   }
   if (pathIssue) {
-    return { verdict: "ask", rule: pathIssue.rule, reason: pathIssue.reason }
+    return { verdict: "deny", rule: pathIssue.rule, reason: pathIssue.reason }
   }
   return undefined
 }

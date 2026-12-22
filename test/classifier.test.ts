@@ -19,9 +19,14 @@ describe("parseVerdict", () => {
     assert.equal(result.reason, "leaks .env")
   })
 
-  it("asks when the classifier gives no verdict", () => {
+  it("blocks when the classifier gives no verdict", () => {
     const result = parseVerdict("I am not sure about this one")
-    assert.equal(result.verdict, "ask")
+    assert.equal(result.verdict, "deny")
+  })
+
+  it("blocks when the answer cannot be read", () => {
+    const result = parseVerdict("thinking out loud, no idea")
+    assert.equal(result.verdict, "deny")
   })
 
   it("reads a verdict that appears after other text", () => {

@@ -7,6 +7,7 @@ import { buildRuleset } from "./automode/permissions.ts"
 import { createCache, defaultCacheDir } from "./cache.ts"
 import { Stats } from "./stats.ts"
 import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
+import { describeToolCall } from "./tools.ts"
 import { commandKey } from "./command.ts"
 import { collectTurns, type TranscriptTurn } from "./transcript.ts"
 import type { Classification } from "./types.ts"
@@ -152,6 +153,7 @@ const plugin: PluginDefinition = {
       cwd: string | undefined,
       sessionID: string | undefined,
       bypassCache = false,
+      isAction = false,
     ): Promise<Classification> => {
       const key = verdictKey(sessionID, command)
       const cached = cache.get(key)
@@ -163,29 +165,30 @@ const plugin: PluginDefinition = {
         stats.hit(sessionID)
         return cached
       }
-
       let result: Classification
       try {
         const conversation = sessionID ? await turns(sessionID) : undefined
-        result = await classifier.classify({ command, cwd, turns: conversation, sessionID })
+        result = await classifier.classify({ command, cwd, turns: conversation, sessionID, isAction })
       } catch (error) {
         // A classifier that cannot reach its model must not silently allow the command.
         result = {
-          verdict: "ask",
+          verdict: "deny",
           reason: `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`,
         }
       }
 
       // A command the user explicitly asked for is not blocked, unless it crosses a
       // security boundary that no user intent can authorize.
-      if (result.verdict !== "allow" && result.rule && !isHardBlock(hardBlock, result.rule)) {
+      if (result.verdict === "deny" && result.rule && !isHardBlock(hardBlock, result.rule)) {
         const conversation = sessionID ? await turns(sessionID) : undefined
         if (hasConsent(command, conversation)) {
-          // **Consent is not a silent allow.** The user asked for the command in
-          // words, but the classifier still reads it as dangerous. The person
-          // gets the last word, because a text in the transcript is not the
-          // same as a person watching the command run.
-          result = { verdict: "ask", reason: `the user asked for this command: ${result.reason}`, rule: result.rule }
+          // **Consent clears a soft block.** The user asked for the command in
+          // words, and a soft block is a destructive mistake the user is
+          // allowed to authorise. There is nobody else to ask: a prompt in
+          // the middle of a session waits for a person who may not be
+          // watching, and a refusal the user already authorised is just
+          // work that stops.
+          result = { verdict: "allow", reason: `the user asked for this command: ${result.reason}`, rule: result.rule }
         }
       }
 
@@ -220,46 +223,65 @@ const plugin: PluginDefinition = {
         if (result.verdict === "deny") {
           throw new Error(denialMessage(parsed.command, result))
         }
-        // **A classifier that is down stops the command, and says why.** The
-        // command did not get judged, so it waits rather than running.
-        if (result.verdict === "ask" && result.reason.includes("classifier is currently unavailable")) {
-          throw new Error(result.reason)
-        }
         return
+      }
+
+      // **A tool call is an action too.** Reading a credential file through
+      // the read tool is the same act as reading it through `cat`, and a
+      // classifier that only looks at shell commands misses the first one
+      // entirely. Every call that touches the machine is judged.
+      const action = describeToolCall(event.tool, event.input)
+      if (action) {
+        const result = await classify(action.description, undefined, event.sessionID, false, true)
+        if (result.verdict === "deny") {
+          throw new Error(
+            `Blocked by opencode-classifier${result.rule ? ` (${result.rule})` : ""}: ${result.reason}. Action: ${action.description}`,
+          )
+        }
+      }
+
+      // **The path of a tool call is judged.** The permission request names
+      // the action in opencode's own vocabulary, and a tool that writes is
+      // not always named "edit", so the path is checked here too - where the
+      // tool call itself is.
+      const path = readPath(event.input)
+      if (path) {
+        const concern = classifyFileOperation({ action: "edit", path, content: readContent(event.input) })
+        if (concern) {
+          throw new Error(
+            `opencode-classifier blocked this (${concern.rule}): ${concern.reason}. Path: ${path}`,
+          )
+        }
       }
 
       // **The content of a write is judged here.** The permission request
       // carries the path but not the text, so a private key written into an
       // ordinary file is only visible at the tool call.
-      //
-      // **In `llm` mode the pattern does not decide.** The model sees the
-      // content and the rules, and it is the one that judges.
       const content = readContent(event.input)
-      const contentIssue = options.mode === "llm" ? undefined : contentConcern(content)
+      const contentIssue = contentConcern(content)
       if (contentIssue) {
         throw new Error(
-          `opencode-classifier wants approval (${contentIssue.rule}): ${contentIssue.reason}. Path: ${readPath(event.input) ?? "unknown"}`,
+          `opencode-classifier blocked this (${contentIssue.rule}): ${contentIssue.reason}. Path: ${readPath(event.input) ?? "unknown"}`,
         )
       }
     })
 
     await ctx.permission.hook("evaluate", async (event) => {
-      // **A file that holds something is a question, not a denial.** The user
-      // may have meant it, and the plugin cannot know. Reading a credential
-      // file, or writing one, goes to the person.
+      // **A file that holds something is refused, not asked about.** The
+      // agent reaching for a credential file is the thing these rules are
+      // about, and a refusal it can read is something it can work around.
       //
-      // **In `llm` mode the path list does not decide.** A path list is a
-      // pattern, and the pattern was the strict part. The model judges the
-      // operation instead, with the same rules it judges a command with.
+      // **The path pattern is a floor, not a ceiling.** The model sees the
+      // same rules on top of it, so a path the pattern missed can still be
+      // blocked by the model - but a path the pattern caught is blocked
+      // either way.
       if (event.action === "read" || event.action === "edit") {
-        if (options.mode !== "llm") {
-          for (const resource of event.resources ?? []) {
-            const concern = classifyFileOperation({ action: event.action, path: resource })
-            if (!concern) continue
-            event.effect = "ask"
-            event.message = `opencode-classifier wants approval (${concern.rule}): ${concern.reason}`
-            return
-          }
+        for (const resource of event.resources ?? []) {
+          const concern = classifyFileOperation({ action: event.action, path: resource })
+          if (!concern) continue
+          event.effect = "deny"
+          event.message = `opencode-classifier blocked this (${concern.rule}): ${concern.reason}`
+          return
         }
         return
       }
@@ -291,18 +313,6 @@ const plugin: PluginDefinition = {
       if (result.verdict === "deny") {
         event.effect = "deny"
         event.message = denialMessage(command, result)
-      } else if (result.verdict === "ask") {
-        // The classifier could not settle it, so the person decides. This is the
-        // point of the third verdict: an uncertain call becomes a question, not
-        // a silent run.
-        event.effect = "ask"
-        // **A classifier that is down is not a request for approval.** The
-        // person needs to know the difference: one is the agent asking, the
-        // other is the judge not answering and the command having to wait.
-        const unavailable = result.reason.includes("classifier is currently unavailable")
-        event.message = unavailable
-          ? result.reason
-          : `opencode-classifier wants approval: ${result.reason}`
       } else if (autoMode) {
         // Auto mode: a command the classifier cleared runs without a prompt.
         // A deny the user configured still wins - opencode evaluates those

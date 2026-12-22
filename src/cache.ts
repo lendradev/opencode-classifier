@@ -14,9 +14,10 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { cacheDir, sessionFileName } from "./session.ts"
+import type { Verdict } from "./types.ts"
 
 export interface CacheEntry {
-  verdict: "allow" | "ask" | "deny"
+  verdict: Verdict
   reason: string
   rule?: string
   /** The command as it was judged, kept so a similar one can be matched. */

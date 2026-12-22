@@ -111,14 +111,13 @@ describe("verdict parsing", () => {
     assert.equal(parseVerdict("<block>no</block>").verdict, "allow")
   })
 
-  it("reads an ask as a question, not a denial", () => {
+  it("reads an ask as a block, not a question", () => {
     const result = parseVerdict("<block>ask</block><reason>the target is unclear</reason>")
-    assert.equal(result.verdict, "ask")
-    assert.equal(result.reason, "the target is unclear")
+    assert.equal(result.verdict, "deny")
   })
 
-  it("asks when the answer cannot be read", () => {
-    assert.equal(parseVerdict("I am not sure.").verdict, "ask")
+  it("blocks when the answer cannot be read", () => {
+    assert.equal(parseVerdict("I am not sure.").verdict, "deny")
   })
 })
 
@@ -148,7 +147,7 @@ describe("classifier modes", () => {
       },
     })
     const result = await classifier.classify({ command: "ls" })
-    assert.equal(result.verdict, "ask")
+    assert.equal(result.verdict, "deny")
     assert.match(result.reason, /classifier is currently unavailable/)
     assert.match(result.reason, /try again later/)
   })

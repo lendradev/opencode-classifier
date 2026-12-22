@@ -25,20 +25,13 @@ export function resolveOptions(options: Record<string, any> | undefined): Resolv
   }
 }
 
-/**
- * Verdicts are ordered by severity, so a rule hit and an LLM hit combine the same way.
- */
-function worst(a: Verdict, b: Verdict): Verdict {
-  const rank: Record<Verdict, number> = { allow: 0, ask: 1, deny: 2 }
-  return rank[a] >= rank[b] ? a : b
-}
-
 export interface LlmClassifier {
   classify: (
     command: string,
     cwd?: string,
     turns?: TranscriptTurn[],
     sessionID?: string,
+    isAction?: boolean,
   ) => Promise<Classification>
 }
 
@@ -54,6 +47,14 @@ export interface ClassifyInput {
   turns?: TranscriptTurn[]
   /** The session the command belongs to. Part of the cache key. */
   sessionID?: string
+  /**
+   * True when the thing judged is a tool call, not a shell command.
+   *
+   * **A tool call is described, not executed.** Its text is not a shell
+   * command, so it is not split on the operators and it is judged as the
+   * action it is.
+   */
+  isAction?: boolean
 }
 
 export interface Classifier {
@@ -72,43 +73,50 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
       const byRule = options.mode === "llm" ? undefined : classifyByRules(input.command, options.rules)
 
       if (options.mode === "rules-only") return byRule!
-      if (!llm) return byRule ?? { verdict: "ask", reason: "no classifier configured" }
+      if (!llm) return byRule ?? { verdict: "deny", reason: "no classifier configured" }
 
-      // **A rule that already denies ends it.** The deterministic rules are
-      // exact, so the model has nothing to add, and asking it anyway spends
-      // the whole rule set on a question that is already answered.
-      if (byRule?.verdict === "deny") return byRule
+      // **A hard rule that already denies ends it.** The deterministic rules
+      // are exact, so the model has nothing to add, and asking it anyway
+      // spends the whole rule set on a question that is already answered.
+      //
+      // **A soft rule does not end it.** A soft rule is a destructive
+      // mistake the user's words can clear, and the model reads the
+      // transcript and may see a reason the rule cannot.
+      if (byRule?.verdict === "deny" && !byRule.soft) return byRule
 
       let byLlm: Classification
       try {
-        byLlm = await llm.classify(input.command, input.cwd, input.turns, input.sessionID)
+        byLlm = await llm.classify(input.command, input.cwd, input.turns, input.sessionID, input.isAction)
       } catch (error) {
         // **The model is unreachable, so the classifier cannot answer.** The
         // message says so in plain words, because the person reading it can
-        // do something about it: wait, and try again.
+        // do something about it: wait, and try again. The command does not
+        // run - an unjudged command is not an allowed command - but the
+        // agent is told the reason, so it can wait and try again rather
+        // than give up.
+        //
+        // **A rule that allowed the command does not allow it now.** The
+        // rule said nothing dangerous, not that the command is safe; the
+        // model that judges the rest never answered.
         const detail = error instanceof Error ? error.message : String(error)
         const reason = `The classifier is currently unavailable, so it could not judge this command. Please try again later. (${detail})`
-        if (byRule) {
-          return {
-            verdict: byRule.verdict === "allow" ? "ask" : byRule.verdict,
-            reason,
-            rule: byRule.rule,
-          }
-        }
-        return { verdict: "ask", reason }
+        return { verdict: "deny", reason, ...(byRule?.rule ? { rule: byRule.rule } : {}) }
       }
 
       if (!byRule) return byLlm
-      const verdict = worst(byRule.verdict, byLlm.verdict)
-      const source = byRule.verdict === verdict ? byRule : byLlm
-      // **The cache flag survives the merge.** A verdict that came from the
-      // cache is still a cached verdict, whatever the rules said about it.
-      return {
-        verdict,
-        reason: source.reason,
-        rule: source.rule,
-        ...(byLlm.cached ? { cached: true } : {}),
+      // **The model decides when the rules found nothing or found a soft
+      // block.** A hard rule already ended it above, so what is left is a
+      // command the model has to look at.
+      if (byRule.verdict === "allow") return byLlm
+      // **A soft rule and the model disagreeing.** The model saw the
+      // transcript and the command, and it says the command is fine; the
+      // rule saw a pattern. The model is the one that read the reason the
+      // rule could not, so it decides - but the soft block stays soft, so
+      // the user's words still clear it.
+      if (byLlm.verdict === "allow") {
+        return { verdict: "allow", reason: byLlm.reason, rule: byLlm.rule }
       }
+      return { verdict: "deny", reason: byLlm.reason, rule: byLlm.rule, soft: true }
     },
   }
 }

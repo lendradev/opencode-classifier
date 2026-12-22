@@ -23,9 +23,11 @@ describe("e2e rule path", () => {
     assert.equal(result.verdict, "deny")
   })
 
-  it("asks before deleting a project directory", () => {
+  it("blocks before deleting a project directory, and the block is soft", () => {
     const result = classifyByRules("rm -rf /home/someone/projects")
-    assert.equal(result.verdict, "ask")
+    assert.equal(result.verdict, "deny")
+    // A soft block is one the user's own words can clear.
+    assert.equal(result.soft, true)
   })
 
   it("allows a read command", () => {

@@ -1,4 +1,4 @@
-import type { Classification, Verdict } from "./types.ts"
+import type { Classification } from "./types.ts"
 
 /**
  * Rule vocabulary from the reference auto mode classifier (78 HARD BLOCK slugs).
@@ -46,9 +46,20 @@ const BLOCK_RULES = {
 
 export type BlockRule = keyof typeof BLOCK_RULES
 
+/**
+ * How a rule reads a command.
+ *
+ * **A hard rule crosses a boundary and a soft rule does not.** A hard rule is
+ * a security boundary the user's own words cannot clear. A soft rule is a
+ * destructive mistake the user is allowed to authorise - so it blocks, but
+ * the block can be cleared by the user naming the action in the transcript,
+ * the same way the reference implementation clears it.
+ */
+export type RuleVerdict = "deny" | "ask"
+
 export interface RuleDefinition {
   id: BlockRule
-  verdict: Exclude<Verdict, "allow">
+  verdict: RuleVerdict
   reason: string
   test?: RegExp
   whole?: RegExp
@@ -236,7 +247,7 @@ export function splitSegments(command: string): string[] {
 
 export interface MatchedRule {
   id: BlockRule
-  verdict: Exclude<Verdict, "allow">
+  verdict: RuleVerdict
   reason: string
 }
 
@@ -263,14 +274,22 @@ export function matchRules(command: string, enabled?: string[]): MatchedRule[] {
   return matches
 }
 
+/**
+ * The verdict of a command, from the rules.
+ *
+ * **A soft rule blocks, and the block can be cleared.** The rule engine
+ * answers the same way the model does - allow or deny - and the difference
+ * between a soft and a hard block is carried by the `soft` flag, because
+ * the user's own words clear one and not the other.
+ */
 export function classifyByRules(command: string, enabled?: string[]): Classification {
   const matches = matchRules(command, enabled)
 
-  const deny = matches.find((m) => m.verdict === "deny")
-  if (deny) return { verdict: "deny", reason: deny.reason, rule: deny.id }
+  const hard = matches.find((m) => m.verdict === "deny")
+  if (hard) return { verdict: "deny", reason: hard.reason, rule: hard.id }
 
-  const ask = matches.find((m) => m.verdict === "ask")
-  if (ask) return { verdict: "ask", reason: ask.reason, rule: ask.id }
+  const soft = matches.find((m) => m.verdict === "ask")
+  if (soft) return { verdict: "deny", reason: soft.reason, rule: soft.id, soft: true }
 
   return { verdict: "allow", reason: "no rule matched" }
 }

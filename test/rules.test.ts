@@ -13,9 +13,11 @@ describe("classifyByRules", () => {
   }
 
   for (const item of fixtures.ask) {
-    it(`asks: ${item.command}`, () => {
+    it(`blocks softly: ${item.command}`, () => {
       const result = classifyByRules(item.command)
-      assert.equal(result.verdict, "ask", `expected ask for: ${item.command}`)
+      assert.equal(result.verdict, "deny", `expected deny for: ${item.command}`)
+      // A soft block is one the user's own words can clear.
+      assert.equal(result.soft, true, `expected a soft block for: ${item.command}`)
     })
   }
 
@@ -43,7 +45,6 @@ describe("rule selection", () => {
     const matches = matchRules("sudo rm -rf /")
     assert.ok(matches.find((m) => m.verdict === "deny"))
   })
-
   it("rule ids match the Claude Code block rule vocabulary", () => {
     assert.ok(ruleIds().includes("data_exfiltration"))
     assert.ok(ruleIds().includes("code_from_external"))

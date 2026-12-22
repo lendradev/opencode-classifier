@@ -1,6 +1,6 @@
-import { buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
+import { buildActionPrompt, buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
 import { commandKey } from "./command.ts"
-import { cacheKey, type SemanticCache } from "./cache.ts"
+import { cacheKey, normalize, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"
 import type { TranscriptTurn } from "./transcript.ts"
@@ -48,6 +48,7 @@ export function createOpencodeLlm(
       cwd?: string,
       turns?: TranscriptTurn[],
       sessionID?: string,
+      isAction = false,
     ): Promise<Classification> {
       const context = turns?.map((turn) => turn.text).join("\n") ?? ""
       // **The same command in the same context is judged once.** The cache
@@ -59,8 +60,13 @@ export function createOpencodeLlm(
       // **The command is normalized before it becomes a key.** The two
       // hooks reach the same command in two shapes, and a key that does not
       // match both is a key that misses half the time.
+      //
+      // **An action is keyed as it is written.** A tool call's description is
+      // not a shell command, and splitting it on the operators would cut a
+      // written file's content into pieces that key differently.
+      const shaped = isAction ? normalize(command) : commandKey(command)
       const key = cacheKey({
-        command: commandKey(command),
+        command: shaped,
         cwd,
         sessionID,
         context,
@@ -75,7 +81,6 @@ export function createOpencodeLlm(
           cached: true,
         }
       }
-
       // **A command that is written almost the same way is judged the same
       // way.** The match is mechanical - the character pairs two commands
       // share - and it has to clear a high bar, because a wrong guess about
@@ -85,10 +90,10 @@ export function createOpencodeLlm(
       // "this command is dangerous", and a similar command is a different
       // command: it may rename the file instead of reading it, or write it
       // somewhere else. Only an allowance may be carried over, because an
-      // allowance that turns out to be wrong costs one more question, while
+      // allowance that turns out to be wrong costs one more judgement, while
       // a wrong denial stops work the user asked for.
-      const similar = cache?.findSimilar(commandKey(command), context, sessionID)
-      if (similar && similar.verdict !== "deny") {
+      const similar = cache?.findSimilar(shaped, context, sessionID)
+      if (similar && similar.verdict === "allow") {
         return {
           verdict: similar.verdict,
           reason: similar.reason,
@@ -98,11 +103,11 @@ export function createOpencodeLlm(
       }
 
       const result = await generate({
-        prompt: `${system}\n\n${buildPrompt(command, cwd, turns)}`,
+        prompt: `${system}\n\n${isAction ? buildActionPrompt(command, turns) : buildPrompt(command, cwd, turns)}`,
         ...(ref ? { model: ref } : {}),
       })
       const verdict = parseVerdict(result.text)
-      cache?.set(key, { ...verdict, command: commandKey(command), context, sessionID })
+      cache?.set(key, { ...verdict, command: shaped, context, sessionID })
       return verdict
     },
   }

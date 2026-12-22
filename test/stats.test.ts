@@ -11,22 +11,21 @@ function tempDir(): string {
 
 describe("counters", () => {
   it("starts at zero", () => {
-    assert.deepEqual(emptyCounters(), { allowed: 0, denied: 0, asked: 0, cached: 0, hardDenied: 0, softDenied: 0 })
+    assert.deepEqual(emptyCounters(), { allowed: 0, denied: 0, cached: 0, hardDenied: 0, softDenied: 0 })
   })
 
   it("counts every verdict", () => {
     const stats = new Stats(tempDir())
     stats.record("s1", "allow")
     stats.record("s1", "deny")
-    stats.record("s1", "ask")
-    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 1, asked: 1, cached: 0, hardDenied: 0, softDenied: 1 })
+    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 1, cached: 0, hardDenied: 0, softDenied: 1 })
   })
 
   it("counts a cached command as both a verdict and a hit", () => {
     const stats = new Stats(tempDir())
     stats.record("s1", "allow")
     stats.hit("s1")
-    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 0, asked: 0, cached: 1, hardDenied: 0, softDenied: 0 })
+    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 0, cached: 1, hardDenied: 0, softDenied: 0 })
   })
 
   it("counts a hit on its own, without a second verdict", () => {
@@ -35,7 +34,7 @@ describe("counters", () => {
     stats.hit("s1")
     stats.hit("s1")
     // One command, two presentations from the cache: one verdict, two hits.
-    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 0, asked: 0, cached: 2, hardDenied: 0, softDenied: 0 })
+    assert.deepEqual(stats.read("s1"), { allowed: 1, denied: 0, cached: 2, hardDenied: 0, softDenied: 0 })
   })
 
   it("keeps the sessions apart", () => {

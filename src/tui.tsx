@@ -51,16 +51,15 @@ const plugin: PluginDefinition = {
       prepend: "sidebar.content",
       render: () => {
         const value = counters()
-        const total = value.allowed + value.denied + value.asked
+        const total = value.allowed + value.denied
         if (total === 0) return null
         return (
           <box flexDirection="column" gap={0}>
             <text fg="gray">{`🛡 ${total} classified`}</text>
             <text fg="green">{`  ✓ ${value.allowed} allowed`}</text>
-            <text fg="red">{`  ✗ ${value.denied} denied`}</text>
+            <text fg="red">{`  ✗ ${value.denied} blocked`}</text>
             <text fg="red">{`    ⛨ ${value.hardDenied} hard`}</text>
             <text fg="red">{`    ⚠ ${value.softDenied} soft`}</text>
-            <text fg="yellow">{`  ? ${value.asked} asked`}</text>
             <text fg="cyan">{`  ⚡ ${value.cached} cached`}</text>
           </box>
         )
