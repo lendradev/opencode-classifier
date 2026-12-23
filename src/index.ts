@@ -70,7 +70,13 @@ const plugin: PluginDefinition = {
 
     const llm =
       options.mode === "rules+llm" || options.mode === "llm"
-        ? createOpencodeLlm((input) => ctx.experimental.generate.text(input), options.model, options.autoMode, semantic)
+        ? createOpencodeLlm(
+            (input) => ctx.experimental.generate.text(input),
+            options.model,
+            options.autoMode,
+            semantic,
+            options.unreadableAnswer,
+          )
         : undefined
 
     const classifier = createClassifier(options, llm)

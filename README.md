@@ -69,6 +69,7 @@ and five minutes.
 | `mode` | `"rules-only"` | `"off"`, `"rules-only"`, `"rules+llm"`, or `"llm"`. |
 | `rules` | all rules | Rule ids to keep. An empty list disables every rule. |
 | `llm.model` | server default | The model that judges the command. `provider/model`, optionally with `#variant`. |
+| `llm.unreadableAnswer` | `"outage"` | What an answer that carries no verdict means: `"outage"` (never judged - wait and retry) or `"deny"` (block). |
 | `autoMode.source` | `"cli"` | `"cli"` reads the rules from the installed reference CLI, `"builtin"` uses the copy in this package. |
 | `autoMode.ruleDetail` | `"full"` | `"full"`, `"compact"`, or `"titles"`. How much of each rule goes into the prompt. |
 | `autoMode.allow` | `$defaults` | Rules that are always allowed. |
@@ -152,6 +153,15 @@ The command is blocked instead of running, and the message is deliberately not
 an approval request - the person reading it needs to know that the judge is
 down rather than that the agent is asking. The agent reads the reason and
 waits, or tries again later; it is not asked to guess.
+
+An answer that arrives but carries no verdict is the same thing: the command
+was never judged, so it is treated as an outage - not cached, counted
+separately, and the agent is told to wait. A streaming provider can drop the
+first character of a text block that begins with a tag, so the parser reads a
+verdict whose opening bracket is missing.
+
+Set `llm.unreadableAnswer` to `"deny"` for the fail-closed choice: an
+unjudged command is then blocked instead of reported as an outage.
 
 ### rules+llm
 

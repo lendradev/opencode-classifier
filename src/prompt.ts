@@ -232,12 +232,33 @@ ${action}
  * with a reason is something the agent can act on, while a question asked
  * in the middle of a session waits for a person who may not be there.
  */
-const BLOCK_RE = /<block>\s*(yes|no)\b/i
-const CATEGORY_RE = /<category>([^<]*)<\/category>/i
-const REASON_RE = /<reason>([^<]*)<\/reason>/i
+
+/**
+ * The verdict, and the name of the rule behind it.
+ *
+ * **The opening angle bracket is optional.** The streaming provider drops the
+ * first character of a text block that begins with a tag: a response that
+ * says `<block>no</block>` arrives as `block>no</block>`. A parser that
+ * insists on the bracket reads a verdict the model actually gave as no
+ * verdict at all - and an unjudged command is a blocked command.
+ */
+const VERDICT_RE = /<?\s*block\s*>\s*(yes|no)\b/i
+const CATEGORY_RE = /<?\s*category\s*>\s*([^<]*)/i
+const REASON_RE = /<?\s*reason\s*>\s*([^<]*)/i
+
+/**
+ * Whether the text carries a verdict at all.
+ *
+ * **The caller needs to know before it acts on the answer.** An answer with
+ * no verdict in it is not a refusal - it is an answer that did not arrive,
+ * and the one thing worth doing with it is asking again.
+ */
+export function hasVerdict(text: string): boolean {
+  return VERDICT_RE.test(text)
+}
 
 export function parseVerdict(text: string): Classification {
-  const match = BLOCK_RE.exec(text)
+  const match = VERDICT_RE.exec(text)
   if (!match) {
     // **An answer that is not an answer blocks the command.** The model was
     // asked a yes-or-no question and gave something else, so it did not

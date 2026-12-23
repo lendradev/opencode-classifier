@@ -278,7 +278,31 @@ describe("auto mode", () => {
     const event: any = { action: "shell", resources: ["deploy.sh"], effect: "allow", sessionID: "ses_1" }
     await hooks.permission[0](event)
     assert.equal(event.effect, "deny")
-    assert.match(event.message, /not cleared/)
+    // A third answer is not a verdict, so the command was never judged. The
+    // agent is told to wait, not that the command was refused.
+    assert.match(event.message, /never judged/)
+  })
+
+  it("treats an answer with no verdict as an outage, not a refusal", async () => {
+    // The model was reached and it answered, but the answer carried no
+    // verdict - the gateway truncated the response. The command was never
+    // judged, so it is an outage: not cached, own counter, and the agent is
+    // told to wait.
+    let calls = 0
+    const { hooks } = await setup({ mode: "llm" }, [], async () => {
+      calls++
+      return { text: "" }
+    })
+    const command = "cat /tmp/project/a.ts"
+    const first = await runTool(hooks, "shell", { command })
+    assert.ok(first instanceof Error)
+    assert.match((first as Error).message, /never judged/)
+    assert.doesNotMatch((first as Error).message, /Blocked by opencode-classifier/)
+
+    // The agent tries again once the classifier answers properly.
+    const { hooks: hooks2 } = await setup({ mode: "llm" }, [], async () => ({ text: "<block>no</block>" }))
+    const second = await runTool(hooks2, "shell", { command })
+    assert.equal(second, undefined)
   })
 
   it("carries the auto mode sections into the classifier prompt", async () => {

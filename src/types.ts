@@ -61,6 +61,16 @@ export interface ClassifierOptions {
     model?: string
     baseURL?: string
     apiKey?: string
+    /**
+     * What an answer that carries no verdict means: `"outage"` (the default)
+     * or `"deny"`.
+     *
+     * **The model was reached and it answered, but the answer held no
+     * verdict** - so the command was never judged. `"outage"` says that in
+     * those words and tells the agent to wait and try again; `"deny"` blocks
+     * instead, which is the fail-closed choice.
+     */
+    unreadableAnswer?: "outage" | "deny"
   }
   /**
    * The auto mode sections. Each list holds rules in prose; the literal

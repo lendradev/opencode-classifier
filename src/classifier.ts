@@ -11,6 +11,22 @@ export interface ResolvedOptions {
   rules?: string[]
   model?: string
   autoMode: ResolvedAutoMode
+  /**
+   * What an answer that carries no verdict means.
+   *
+   * **"outage" by default.** The model was reached and it answered, but the
+   * answer held no verdict - so the command was never judged. A judgement
+   * that never happened is an outage, not a refusal, and the agent that gets
+   * told "wait and try again" waits. The gateway can truncate a response
+   * before the verdict arrives, and a truncated response is not the model's
+   * opinion of the command.
+   *
+   * **"deny" blocks instead.** It is the fail-closed choice: an unjudged
+   * command does not run. It is here for the machines where the classifier
+   * should never let a command through, and it is what the plugin did before
+   * the two were told apart.
+   */
+  unreadableAnswer: "outage" | "deny"
 }
 
 export function resolveOptions(options: Record<string, any> | undefined): ResolvedOptions {
@@ -23,6 +39,7 @@ export function resolveOptions(options: Record<string, any> | undefined): Resolv
     rules: Array.isArray(raw.rules) ? raw.rules : undefined,
     model: typeof llm.model === "string" ? llm.model : undefined,
     autoMode: resolveAutoMode(raw),
+    unreadableAnswer: llm.unreadableAnswer === "deny" ? "deny" : "outage",
   }
 }
 
@@ -35,6 +52,23 @@ export interface LlmClassifier {
     isAction?: boolean,
   ) => Promise<Classification>
 }
+
+/**
+ * What the plugin does with an answer that carries no verdict.
+ *
+ * **"outage" is the default.** The model was reached and it answered, but
+ * the answer held no verdict - so the command was never judged. A judgement
+ * that never happened is an outage, not a refusal, and the agent that gets
+ * told "wait and try again" waits. The gateway can truncate a response
+ * before the verdict arrives, and a truncated response is not the model's
+ * opinion of the command.
+ *
+ * **"deny" blocks instead.** It is the fail-closed choice: an unjudged
+ * command does not run. It is here for the machines where the classifier
+ * should never let a command through, and it is what the plugin did before
+ * the two were told apart.
+ */
+export type UnreadableAnswer = "outage" | "deny"
 
 export function denialMessage(command: string, result: Classification): string {
   const rule = result.rule ? ` (${result.rule})` : ""
@@ -139,6 +173,12 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
       }
 
       if (!byRule) return byLlm
+      // **An answer that never arrived ends it.** The model was reached and
+      // it answered, but the answer carried no verdict - so the command was
+      // never judged. That is an outage, and it stays one whatever the rules
+      // found: a rule that found something soft does not become the reason
+      // for a block that the model never made.
+      if (byLlm.unavailable) return byLlm
       // **The model decides when the rules found nothing or found a soft
       // block.** A hard rule already ended it above, so what is left is a
       // command the model has to look at.

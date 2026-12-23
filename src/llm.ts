@@ -1,8 +1,8 @@
-import { buildActionPrompt, buildPrompt, buildSystemPrompt, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
+import { buildActionPrompt, buildPrompt, buildSystemPrompt, hasVerdict, parseVerdict, SYSTEM_PROMPT } from "./prompt.ts"
 import { commandKey } from "./command.ts"
 import { cacheKey, normalize, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
-import type { LlmClassifier } from "./classifier.ts"
+import type { LlmClassifier, UnreadableAnswer } from "./classifier.ts"
 import type { TranscriptTurn } from "./transcript.ts"
 import { requestContext } from "./transcript.ts"
 import type { ResolvedAutoMode } from "./automode/sections.ts"
@@ -37,6 +37,7 @@ export function createOpencodeLlm(
   model?: string,
   autoMode?: ResolvedAutoMode,
   cache?: SemanticCache,
+  unreadableAnswer: UnreadableAnswer = "outage",
 ): LlmClassifier {
   const ref = model ? parseModelRef(model) : undefined
   // The rules come from the auto mode sections. The prompt without them is the
@@ -117,6 +118,22 @@ export function createOpencodeLlm(
         prompt: `${system}\n\n${isAction ? buildActionPrompt(command, turns) : buildPrompt(command, cwd, turns)}`,
         ...(ref ? { model: ref } : {}),
       })
+      // **An answer with no verdict in it is not a refusal.** The model was
+      // reached and it answered - but the answer carried no verdict, so the
+      // command was never judged. That is an outage: it is not cached, it
+      // gets its own counter, and the agent is told to wait and try again.
+      //
+      // **The machine can be told to block instead.** `llm.unreadableAnswer`
+      // is the fail-closed choice for a machine where an unjudged command
+      // must not run; the default is the outage, because a response the
+      // gateway truncated is not the model's opinion of the command.
+      if (!hasVerdict(result.text)) {
+        const reason = "the classifier's answer carried no verdict, so the command was never judged"
+        if (unreadableAnswer === "deny") {
+          return { verdict: "deny", reason: "the classifier did not return a verdict, so the command was not cleared" }
+        }
+        return { verdict: "deny", reason, unavailable: true }
+      }
       const verdict = parseVerdict(result.text)
       cache?.set(key, { ...verdict, command: shaped, context: request, sessionID })
       return verdict
