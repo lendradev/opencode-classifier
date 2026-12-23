@@ -293,7 +293,7 @@ describe("cache lifetime", () => {
     writeFileSync(
       path.join(dir, "s1.json"),
       JSON.stringify({
-        version: 2,
+        version: 3,
         sessionID: "s1",
         entries: [
           ["old", { verdict: "allow", reason: "", command: "ls -la", context: "", expiresAt: Date.now() - 1000 }],
@@ -366,7 +366,10 @@ describe("verdict files per session", () => {
     assert.equal(stored.entries[0][1].verdict, "allow")
   })
 
-  it("takes over the verdicts of the old shared file and removes it", () => {
+  it("removes the old shared file instead of taking over its verdicts", () => {
+    // The old file's verdicts were made against a context the cache no
+    // longer compares with, so keeping them would answer a command from a
+    // comparison the plugin no longer makes.
     const root = mkdtempSync(path.join(tmpdir(), "classifier-"))
     const dir = path.join(root, "semantics")
     const legacy = path.join(root, "semantic-cache.json")
@@ -378,7 +381,7 @@ describe("verdict files per session", () => {
       }),
     )
     const cache = createCache(200, dir)
-    assert.equal(cache.get("k1")?.verdict, "allow")
+    assert.equal(cache.get("k1"), undefined)
     assert.ok(!existsSync(legacy))
   })
 

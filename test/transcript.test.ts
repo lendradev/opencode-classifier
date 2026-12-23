@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { collectTurns, intentContext, renderTurns } from "../src/transcript.ts"
+import { collectTurns, renderTurns, requestContext } from "../src/transcript.ts"
 
 describe("collectTurns", () => {
   it("takes a user turn that carries text directly", () => {
@@ -66,28 +66,40 @@ describe("renderTurns", () => {
   })
 })
 
-describe("intent context", () => {
-  it("keeps only the user's own words", () => {
-    const context = intentContext([
+describe("request context", () => {
+  it("is the newest thing the user asked for", () => {
+    const context = requestContext([
       { role: "user", text: "deploy the api" },
       { role: "assistant", text: "I will run the deploy script" },
       { role: "user", text: "now the tests" },
     ])
-    assert.equal(context, "deploy the api\nnow the tests")
-  })
-
-  it("is empty when there is no user turn", () => {
-    assert.equal(intentContext([{ role: "assistant", text: "working on it" }]), "")
-    assert.equal(intentContext(undefined), "")
+    assert.equal(context, "now the tests")
   })
 
   it("does not change when the agent's prose grows", () => {
+    // The request is stable for the whole task, so a verdict settled during
+    // it can be reused - a key built from the whole transcript would miss on
+    // every turn.
     const short = [{ role: "user" as const, text: "deploy the api" }]
     const long = [
       ...short,
       { role: "assistant" as const, text: "running the deploy script now" },
       { role: "assistant" as const, text: "deploy finished, checking the logs" },
     ]
-    assert.equal(intentContext(short), intentContext(long))
+    assert.equal(requestContext(short), requestContext(long))
+  })
+
+  it("moves when the user asks for something else", () => {
+    const before = requestContext([{ role: "user" as const, text: "deploy the api" }])
+    const after = requestContext([
+      { role: "user" as const, text: "deploy the api" },
+      { role: "user" as const, text: "now delete the bucket" },
+    ])
+    assert.notEqual(before, after)
+  })
+
+  it("is empty when there is no user turn", () => {
+    assert.equal(requestContext([{ role: "assistant", text: "working on it" }]), "")
+    assert.equal(requestContext(undefined), "")
   })
 })

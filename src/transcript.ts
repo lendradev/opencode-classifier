@@ -136,24 +136,30 @@ export function collectTurns(context: unknown): TranscriptTurn[] {
 }
 
 /**
- * The user's own words, and nothing else.
+ * The request the agent is working on right now.
  *
- * **The agent's prose is not intent.** It is the agent's narration of what
- * it is about to do, and it grows with every tool call - so a context built
- * from it changes several times a minute while the task the user asked for
- * has not changed at all.
+ * **The newest user message is the request.** Everything before it is the
+ * history of how the session got here, and it changes with every message -
+ * which makes it a bad cache key: a key built from all of it misses every
+ * time the user says anything, so a verdict the plugin already paid for is
+ * paid for again.
  *
- * **This is the context a cached verdict is compared against.** The verdict
- * is about the request the user made, and the request does not change when
- * the agent narrates. The full transcript still goes to the model, so the
- * judgement itself sees everything; only the comparison for a cached
- * answer uses the user's words alone.
+ * **The request is stable for the whole task.** The user asked for one thing
+ * and the agent works on it across twenty tool calls; the request does not
+ * move while the agent narrates, so the verdicts the plugin settles during
+ * that task can be reused.
+ *
+ * **It is the user's own words.** The agent's prose is not intent, and it
+ * changes every time the agent narrates something - so a context built from
+ * it would change too, and the cache would never hit.
+ *
+ * **It is what a near match is compared against too.** Two commands judged
+ * under the same request are the same kind of act, and two commands judged
+ * under different requests are not - even when they are written the same way.
  */
-export function intentContext(turns: TranscriptTurn[] | undefined): string {
-  return (turns ?? [])
-    .filter((turn) => turn.role === "user")
-    .map((turn) => turn.text)
-    .join("\n")
+export function requestContext(turns: TranscriptTurn[] | undefined): string {
+  const users = (turns ?? []).filter((turn) => turn.role === "user")
+  return users.at(-1)?.text.trim() ?? ""
 }
 
 /**

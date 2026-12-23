@@ -4,7 +4,7 @@ import { cacheKey, normalize, type SemanticCache } from "./cache.ts"
 import type { Classification } from "./types.ts"
 import type { LlmClassifier } from "./classifier.ts"
 import type { TranscriptTurn } from "./transcript.ts"
-import { intentContext } from "./transcript.ts"
+import { requestContext } from "./transcript.ts"
 import type { ResolvedAutoMode } from "./automode/sections.ts"
 
 /**
@@ -51,16 +51,18 @@ export function createOpencodeLlm(
       sessionID?: string,
       isAction = false,
     ): Promise<Classification> {
-      const context = turns?.map((turn) => turn.text).join("\n") ?? ""
-      // **The context a cached verdict is compared against is the user's own
-      // words.** The agent's prose grows with every tool call, so a context
-      // built from it changes several times a minute while the request the
-      // user made has not changed at all - and every change is a cache miss
-      // that pays for a model call. The full transcript still goes to the
-      // model, so the judgement itself sees everything; only the comparison
-      // for a cached answer uses the user's words alone.
-      const intent = intentContext(turns)
-      // **The same command in the same context is judged once.** The cache
+      // **The request is what the cache is keyed on.** The user's newest
+      // message is what the command in front of the classifier is for, and it
+      // does not move while the agent works on it - so the verdicts the
+      // plugin settles during one task can be reused for the rest of it.
+      //
+      // **The whole transcript still goes to the model.** The judgement reads
+      // the conversation in full; only the comparison for a cached answer
+      // uses the request, because a context built from the transcript changes
+      // every time the agent narrates something and the cache would never
+      // hit.
+      const request = requestContext(turns)
+      // **The same command in the same request is judged once.** The cache
       // turns a repeated command into no call at all, which is where the
       // token budget is saved on a session that runs the same command twice.
       // **The session is part of the key.** A verdict reached in one session
@@ -78,7 +80,7 @@ export function createOpencodeLlm(
         command: shaped,
         cwd,
         sessionID,
-        context: intent,
+        context: request,
         model: ref ? `${ref.providerID}/${ref.id}` : "",
       })
       const cached = cache?.get(key)
@@ -101,7 +103,7 @@ export function createOpencodeLlm(
       // somewhere else. Only an allowance may be carried over, because an
       // allowance that turns out to be wrong costs one more judgement, while
       // a wrong denial stops work the user asked for.
-      const similar = cache?.findSimilar(shaped, context, sessionID)
+      const similar = cache?.findSimilar(shaped, request, sessionID)
       if (similar && similar.verdict === "allow") {
         return {
           verdict: similar.verdict,
@@ -116,7 +118,7 @@ export function createOpencodeLlm(
         ...(ref ? { model: ref } : {}),
       })
       const verdict = parseVerdict(result.text)
-      cache?.set(key, { ...verdict, command: shaped, context: intent, transcript: context, sessionID })
+      cache?.set(key, { ...verdict, command: shaped, context: request, sessionID })
       return verdict
     },
   }

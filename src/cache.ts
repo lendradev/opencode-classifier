@@ -23,23 +23,16 @@ export interface CacheEntry {
   /** The command as it was judged, kept so a similar one can be matched. */
   command: string
   /**
-   * The user's own words when the judgment was made.
+   * The request the judgment was made under.
    *
-   * **This is the context an exact hit is compared against.** The agent's
-   * prose grows with every tool call, so a context built from it changes
-   * several times a minute while the request the user made has not changed.
-   * The user's words are the request, and the request is stable.
+   * **This is the context an exact hit and a near match are compared
+   * against.** A verdict is about the request the user made, and the request
+   * does not change while the agent works on it - so a verdict can be
+   * reused for the whole task. A context built from the whole transcript
+   * would change every time the agent narrates something, and the cache
+   * would never hit.
    */
   context: string
-  /**
-   * The whole transcript when the judgment was made.
-   *
-   * **This is the context a near match is compared against.** A near match
-   * is a different command that looks the same, so it needs the stricter
-   * comparison - and the transcript is what says whether the two were part
-   * of the same conversation.
-   */
-  transcript?: string
   /** The session the judgment was made in. */
   sessionID?: string
   /** When the entry stops being usable, in milliseconds since the epoch. */
@@ -253,7 +246,16 @@ export function sessionCacheFile(sessionID: string, dir = defaultCacheDir()): st
 const SHARED_SESSION = "_shared"
 
 interface StoredCache {
-  version: 2
+  /**
+   * **Version 3 stores the request the judgment was made under.**
+   *
+   * **Version 2 held the whole transcript for the near-match comparison.**
+   * That comparison was stricter than the cache needs, and the transcript
+   * changes every time the agent narrates something - so an entry stored
+   * under the old shape is answered from a context that no longer exists.
+   * The old files are not read; the cache starts empty once.
+   */
+  version: 3
   sessionID: string
   entries: Array<[string, CacheEntry]>
 }
@@ -294,7 +296,7 @@ export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, thre
         for (const name of readdirSync(dir)) {
           if (!name.endsWith(".json")) continue
           const parsed = JSON.parse(readFileSync(path.join(dir, name), "utf8")) as StoredCache
-          if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) continue
+          if (parsed?.version !== 3 || !Array.isArray(parsed.entries)) continue
           for (const [key, entry] of parsed.entries) {
             if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
             entries.set(key, entry)
@@ -308,28 +310,23 @@ export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, thre
   }
 
   /**
-   * Moves the verdicts of the old shared file into files per session.
+   * Removes the old shared file.
    *
    * **The old file was one file for every session**, so it is the thing that
-   * let one session erase another's verdicts. It is read once, its entries
-   * are kept, and it is removed so nothing reads it again.
+   * let one session erase another's verdicts. It is removed so nothing reads
+   * it again.
+   *
+   * **Its verdicts are not taken over.** They were made against a context the
+   * cache no longer compares with, so keeping them would answer a command
+   * from a comparison the plugin no longer makes.
    */
   const migrateLegacy = () => {
     if (!dir) return
     const legacy = path.join(path.dirname(dir), "semantic-cache.json")
     try {
-      if (!existsSync(legacy)) return
-      const parsed = JSON.parse(readFileSync(legacy, "utf8")) as StoredCache
-      if (parsed?.version === 2 && Array.isArray(parsed.entries)) {
-        const now = Date.now()
-        for (const [key, entry] of parsed.entries) {
-          if (entry?.expiresAt !== undefined && entry.expiresAt <= now) continue
-          if (!entries.has(key)) entries.set(key, entry)
-        }
-      }
-      rmSync(legacy, { force: true })
+      if (existsSync(legacy)) rmSync(legacy, { force: true })
     } catch {
-      // A legacy file that cannot be read is left where it is.
+      // A legacy file that cannot be removed is left where it is.
     }
   }
 
@@ -341,7 +338,7 @@ export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, thre
     try {
       mkdirSync(dir, { recursive: true })
       const payload: StoredCache = {
-        version: 2,
+        version: 3,
         sessionID: session,
         entries: [...entries.entries()].filter(([, entry]) => sessionOf(entry) === session),
       }
@@ -442,16 +439,11 @@ export function createCache(limit = Number.POSITIVE_INFINITY, dir?: string, thre
         // in another session is an answer the user never gave here.
         if (entry.sessionID !== sessionID) continue
         // **Both sides have to match.** A command that is alike but sits in a
-        // different context is a different judgment, because the context is
+        // different request is a different judgment, because the request is
         // what the user asked for.
-        //
-        // **A near match is compared against the whole transcript.** It is a
-        // different command that looks the same, so it gets the stricter
-        // comparison - an entry that has no transcript stored falls back to
-        // the user's words, which is what an older entry holds.
         const commandScore = similarity(entry.command, command)
         if (commandScore < bestScore) continue
-        const contextScore = similarity(entry.transcript ?? entry.context, context)
+        const contextScore = similarity(entry.context, context)
         if (contextScore < bar) continue
         // **The verbs have to match too.** Two commands that act in different
         // ways are different acts, however alike their characters are.

@@ -2,16 +2,26 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
   fitTurns,
-  MAX_CLASSIFIER_CONTEXT_CHARS,
-  MAX_TRANSCRIPT_CHARS,
   MAX_TRANSCRIPT_MESSAGES,
+  MAX_TRANSCRIPT_TOKENS,
   shedToFit,
   sizeOf,
+  tokensOf,
 } from "../src/budget.ts"
 
 describe("context budget", () => {
-  it("uses the reference implementation's ceiling", () => {
-    assert.equal(MAX_CLASSIFIER_CONTEXT_CHARS, 256_000)
+  it("counts the ceiling in tokens", () => {
+    // A budget written in characters is a budget in the wrong unit: ten
+    // thousand characters is about two and a half thousand tokens, so the
+    // ceiling reads as far smaller than the number the user set.
+    assert.equal(MAX_TRANSCRIPT_TOKENS, 128_000)
+    assert.equal(MAX_TRANSCRIPT_MESSAGES, 12)
+  })
+
+  it("reads a text as tokens", () => {
+    assert.equal(tokensOf("abcd"), 1)
+    assert.equal(tokensOf("abcde"), 2)
+    assert.equal(tokensOf(""), 0)
   })
 
   it("keeps a transcript that fits", () => {
@@ -60,8 +70,8 @@ describe("context budget", () => {
 
   it("fits the transcript to its own ceiling", () => {
     const messages = Array.from({ length: 100 }, (_, index) => `m${index} ${"y".repeat(2000)}`)
-    const result = shedToFit(messages, MAX_TRANSCRIPT_CHARS)
-    assert.ok(sizeOf(result.messages) <= MAX_TRANSCRIPT_CHARS)
+    const result = shedToFit(messages, MAX_TRANSCRIPT_TOKENS * 4)
+    assert.ok(sizeOf(result.messages) <= MAX_TRANSCRIPT_TOKENS * 4)
     assert.equal(result.messages.at(-1), messages.at(-1))
   })
 })
@@ -72,9 +82,23 @@ describe("turn budget", () => {
       role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
       text: index === 7 ? "the important one" : "same text",
     }))
-    const result = fitTurns(turns, 30)
+    // Five tokens is twenty characters - enough for the last turn only.
+    const result = fitTurns(turns, 5)
     assert.ok(result.turns.length < turns.length)
     assert.equal(result.turns.at(-1)?.text, "the important one")
+  })
+
+  it("keeps a long conversation whole under the transcript ceiling", () => {
+    // Twelve turns of ordinary prose is a few hundred tokens, so the
+    // transcript ceiling is not what trims a normal session - the turn count
+    // is, and the model sees the whole of the part that survives.
+    const turns = Array.from({ length: 12 }, (_, index) => ({
+      role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      text: `turn ${index} ` + "x".repeat(200),
+    }))
+    const result = fitTurns(turns)
+    assert.equal(result.turns.length, 12)
+    assert.equal(result.withinBudget, true)
   })
 
   it("keeps every turn when they all fit", () => {

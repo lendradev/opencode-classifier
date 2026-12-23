@@ -192,32 +192,35 @@ every command, so the plugin keeps both small.
   costs one model call. A soft rule is the exception: it is a mistake the
   user's words can clear, so the model still reads the transcript and may see
   a reason the rule could not.
-- **The transcript is fitted to the budget.** The ceiling is 256,000
-  characters for the whole classifier context, and the transcript is fitted to
-  it. When it does not fit, the history is shed in halves and the size is
-  checked again, so the shape of the conversation survives instead of leaving
-  one lonely message at the end. The newest message always survives - it is
-  the one the agent is acting on.
-- **Only the newest turns are carried.** The transcript is capped at 10,000
-  characters and 6 turns. The transcript is context, not the question: its job
-  is to say what the user asked for, and every character of it is paid for on
+- **The transcript is fitted to a token budget.** The ceiling is 128,000 tokens
+  for the transcript, and the transcript is fitted to it. When it does not
+  fit, the history is shed in halves and the size is checked again, so the
+  shape of the conversation survives instead of leaving one lonely message at
+  the end. The newest message always survives - it is the one the agent is
+  acting on.
+  **The budget is counted in tokens, not characters.** A character is a
+  quarter of a token at best, so a ceiling written in characters reads as far
+  smaller than the number it was set to.
+- **Only the newest turns are carried.** The transcript is capped at 128,000
+  tokens and 12 turns. The transcript is context, not the question: its job
+  is to say what the user asked for, and every token of it is paid for on
   every call that reaches the model. A user who asked the same thing three
   times has said it once.
 - **A repeated command costs nothing.** The cache is keyed on the command, the
-  working directory, the session and the user's own words, so the same command
-  in the same request is judged once.
-- **The context a cached verdict is compared against is the user's own words.**
-  The agent's prose grows with every tool call, so a context built from it
-  changes several times a minute while the request the user made has not
-  changed at all - and every change is a cache miss that pays for a model
-  call. The full transcript still goes to the model, so the judgement itself
-  sees everything.
+  working directory, the session and the request, so the same command in the
+  same request is judged once.
+- **The context a cached verdict is compared against is the request.** The
+  request is the user's newest message - what the agent is working on right
+  now. The whole transcript still goes to the model, so the judgement itself
+  sees everything; the request is what the cache compares against, because it
+  does not move while the agent works on the task. A context built from the
+  whole transcript would change every time the agent narrates something, and
+  the cache would never hit.
 - **A command written almost the same way is judged the same way.** The cache
   also looks for a near match: it compares the character pairs two commands
-  share, and both the command and the whole transcript have to be at least 80%
-  alike. A near match gets the stricter comparison - it is a different command
-  that looks the same - so the transcript, not the user's words, is what says
-  whether the two were part of the same conversation.
+  share, and both the command and the request have to be at least 80%
+  alike. The verbs have to match too, so a read is never answered from a
+  rename.
   `cache.similarityThreshold` moves the bar, from `0.8` to `1`. A lower bar
   saves more model calls and matches more loosely; a denial is never carried
   over by similarity either way, so a lower bar costs a wrong *allow*, not a

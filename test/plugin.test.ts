@@ -399,6 +399,25 @@ describe("tool calls", () => {
     await runTool(hooks, "read", { path: "/tmp/project/a.ts" })
     assert.equal(calls, 1)
   })
+
+  it("judges a command again when the user asks for something else", async () => {
+    // The request is the cache key, and a new request is a new judgment: the
+    // same command under a different request is a different act.
+    let calls = 0
+    const { hooks } = await setup({ mode: "llm" }, ["read the file"], async () => {
+      calls++
+      return { text: "<block>no</block>" }
+    })
+    await runTool(hooks, "read", { path: "/tmp/project/a.ts" })
+    assert.equal(calls, 1)
+
+    const { hooks: hooks2 } = await setup({ mode: "llm" }, ["read the file", "now delete it"], async () => {
+      calls++
+      return { text: "<block>no</block>" }
+    })
+    await runTool(hooks2, "read", { path: "/tmp/project/a.ts" })
+    assert.equal(calls, 2)
+  })
 })
 
 describe("the classifier is down", () => {

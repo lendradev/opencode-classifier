@@ -1,6 +1,14 @@
 /**
  * The classifier's context budget.
  *
+ * **The budget is counted in tokens, not characters.** A character is a quarter
+ * of a token at best, and the number that decides whether a request fits the
+ * model's window is the token count. A budget written in characters is a
+ * budget written in the wrong unit, and it reads as far smaller than it is:
+ * ten thousand characters is roughly two and a half thousand tokens, so a
+ * ceiling set there cuts the transcript to a fraction of what the user
+ * allowed.
+ *
  * **The shape follows the reference implementation.** Its auto-mode context
  * has a ceiling, and when the request goes over it the reference sheds parts
  * of the context one at a time, checking the size again after each step,
@@ -9,32 +17,29 @@
  */
 
 /**
- * The ceiling for the whole classifier context, in characters.
+ * Roughly how many characters one token holds.
  *
- * **This is the reference implementation's number.** It covers the rules, the
- * environment, and the transcript together. When the rules alone are large,
- * the transcript is what gets shed - which is the right thing to shed,
- * because the transcript only carries intent and the rules carry the
- * judgement.
+ * **Four is the usual ratio for English prose and code.** It is an
+ * approximation - a path or a base64 blob holds fewer characters per token -
+ * so the ceiling is applied with a margin: the number of characters a token
+ * budget allows is what the ratio gives, and the shed step checks the size
+ * again after every cut.
  */
-export const MAX_CLASSIFIER_CONTEXT_CHARS = 256_000
+export const CHARS_PER_TOKEN = 4
 
 /**
- * The ceiling for the transcript alone, in characters.
+ * The ceiling for the transcript alone, in tokens.
  *
  * **The transcript is bounded separately.** A long session should not eat the
- * whole budget that the rules and the environment need.
+ * whole window that the rules and the environment need.
  *
- * **Ten thousand characters, not a hundred thousand.** The transcript is
- * context, not the question. Its job is to say what the user asked for, and
- * the newest messages do that. Every character of it is paid for on every
- * call that reaches the model, so a session that runs twenty commands pays
- * for the whole history twenty times. The reference implementation caps its
- * classifier context at 256 kilobytes in total and sheds history in halves;
- * the transcript is the part that gets shed first, and it is shed to a
- * fraction of the rules.
+ * **The ceiling is the user's, in the unit the user's model is measured in.**
+ * A hundred and twenty-eight thousand tokens holds a long conversation with
+ * room to spare, and the turn cap below is what normally bites first - so the
+ * transcript is trimmed the way a conversation is trimmed (the oldest turns
+ * go) rather than the way a file is trimmed.
  */
-export const MAX_TRANSCRIPT_CHARS = 10_000
+export const MAX_TRANSCRIPT_TOKENS = 128_000
 
 /**
  * The ceiling for how many user messages are carried.
@@ -44,7 +49,7 @@ export const MAX_TRANSCRIPT_CHARS = 10_000
  * costs three times the tokens and tells the classifier nothing new, so only
  * the newest few are kept.
  */
-export const MAX_TRANSCRIPT_MESSAGES = 6
+export const MAX_TRANSCRIPT_MESSAGES = 12
 
 /**
  * What was left out, so the reason can be reported.
@@ -64,6 +69,17 @@ export function sizeOf(messages: string[]): number {
   let total = 0
   for (const message of messages) total += message.length + 1
   return total
+}
+
+/**
+ * The size of a text in tokens.
+ *
+ * **The ratio is an approximation, and it is the one the budget is written
+ * in.** A ceiling checked in tokens is a ceiling checked in the unit the
+ * model's window is measured in.
+ */
+export function tokensOf(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN)
 }
 
 /**
@@ -102,19 +118,19 @@ export function shedToFit(messages: string[], budget: number): BudgetResult {
 /**
  * Fits the turns into the budget, keeping the newest ones.
  *
- * **The cap is on turns, not on characters alone.** The agent's prose and
- * the user's words are both carried, and both cost tokens on every call, so
- * the count of them is capped the same way the transcript is.
+ * **The cap is on turns, not on tokens alone.** The agent's prose and the
+ * user's words are both carried, and both cost tokens on every call, so the
+ * count of them is capped the same way the transcript is.
  */
 export function fitTurns<T extends { text: string }>(
   turns: T[],
-  budget = MAX_TRANSCRIPT_CHARS,
+  tokenBudget = MAX_TRANSCRIPT_TOKENS,
   maxMessages = MAX_TRANSCRIPT_MESSAGES,
 ): { turns: T[]; shed: number; withinBudget: boolean } {
   const trimmed = turns.length > maxMessages ? turns.slice(turns.length - maxMessages) : turns
   const result = shedToFit(
     trimmed.map((turn) => turn.text),
-    budget,
+    tokenBudget * CHARS_PER_TOKEN,
   )
   // **The kept turns are the newest ones, by count.** The shed result says
   // how many messages survived, not which ones - two turns with the same
