@@ -9,7 +9,7 @@ import {
   CACHE_TTL_MS,
   commandVerbs,
   defaultCacheDir,
-  MIN_SIMILARITY_THRESHOLD,
+  MIN_TTL_MS,
   resolveSimilarityThreshold,
   resolveTtl,
   sessionCacheFile,
@@ -217,9 +217,17 @@ describe("similarity threshold configuration", () => {
     assert.equal(createCache(200, undefined, 0.9).threshold, 0.9)
   })
 
-  it("clamps a threshold below the floor", () => {
-    assert.equal(resolveSimilarityThreshold(0.5), MIN_SIMILARITY_THRESHOLD)
-    assert.equal(resolveSimilarityThreshold(-1), MIN_SIMILARITY_THRESHOLD)
+  it("takes a threshold below the default", () => {
+    // The bar is the one the user set. A low bar makes the cache match more
+    // often, and a denial is never carried over by similarity - so the risk
+    // is a stale allowance, not a stale denial.
+    assert.equal(resolveSimilarityThreshold(0.5), 0.5)
+    assert.equal(createCache(200, undefined, 0.5).threshold, 0.5)
+  })
+
+  it("falls back on a threshold that cannot be a bar", () => {
+    assert.equal(resolveSimilarityThreshold(0), SIMILARITY_THRESHOLD)
+    assert.equal(resolveSimilarityThreshold(-1), SIMILARITY_THRESHOLD)
   })
 
   it("clamps a threshold above one", () => {
@@ -260,13 +268,17 @@ describe("cache lifetime", () => {
     assert.equal(resolveTtl(undefined), CACHE_TTL_MS)
   })
 
-  it("never lets an entry live longer than five minutes", () => {
-    assert.equal(resolveTtl(600_000), CACHE_TTL_MS)
+  it("keeps an entry for as long as the configuration says", () => {
+    // The lifetime the user wrote is the lifetime the entry gets. Thirty
+    // minutes means thirty minutes, not five.
+    assert.equal(resolveTtl(1_800_000), 1_800_000)
+    assert.equal(resolveTtl(600_000), 600_000)
+    assert.equal(resolveTtl(86_400_000), 86_400_000)
   })
 
   it("never lets an entry live less than thirty seconds", () => {
-    assert.equal(resolveTtl(1_000), 30_000)
-    assert.equal(resolveTtl(0), 30_000)
+    assert.equal(resolveTtl(1_000), MIN_TTL_MS)
+    assert.equal(resolveTtl(0), MIN_TTL_MS)
   })
 
   it("falls back on a value that is not a number", () => {

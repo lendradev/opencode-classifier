@@ -89,57 +89,54 @@ export function commandVerbs(command: string): string[] {
 }
 
 /**
- * How close two commands have to be to share a verdict.
+ * The similarity two commands have to reach to share a verdict.
  *
- * **Eighty percent, because a session that runs the same kind of command
- * over and over pays for the model every time.** The bar still has to clear
- * the difference between two commands that differ by a path, a flag, or a
- * verb: `cat .env.local` and `mv .env.local .env.cache` score 0.815, so at
- * eighty percent a read and a rename are the same act - which is why a
- * denial is never carried over by similarity, and why the entry that keeps
- * the verdict is only allowed to live for a few minutes.
+ * **Eighty percent by default.** A session that runs the same kind of command
+ * over and over pays for the model every time. The bar still has to clear the
+ * difference between two commands that differ by a path, a flag, or a verb:
+ * `cat .env.local` and `mv .env.local .env.cache` score 0.815, so at eighty
+ * percent a read and a rename are the same act - which is why a denial is
+ * never carried over by similarity, and why the entry that keeps the verdict
+ * is only allowed to live for a few minutes.
  *
- * **The threshold is configurable.** The bar that protects the cache is the
- * one the user can raise or lower.
+ * **The configuration decides.** The bar that protects the cache is the one
+ * the user sets, and a number they wrote is a number they meant.
  */
 export const SIMILARITY_THRESHOLD = 0.8
 
 /**
- * The lowest threshold the configuration may set.
- *
- * **Eighty percent is the floor, because below it the shared verdict stops
- * being about the same act.** The pair that produced a stale denial - read
- * a file, rename it - scores 0.815, so a threshold under eighty is where a
- * read becomes a rename.
- *
- * **A denial is never carried over by similarity.** That rule lives in the
- * classifier, not here: only an allowance or a question is reused, because a
- * wrong allowance costs one more question while a wrong denial stops work
- * the user asked for.
- */
-export const MIN_SIMILARITY_THRESHOLD = 0.8
-
-/**
  * How long a cached verdict stays usable, in milliseconds.
  *
- * **Five minutes.** A verdict is about the conversation it was made in, and
- * a conversation moves on: the same command an hour later is a different act
- * and deserves a fresh look. Five minutes is long enough to catch the
- * repeats inside one task and short enough that a stale answer cannot
- * answer for a later one.
+ * **Five minutes by default.** A verdict is about the conversation it was made
+ * in, and a conversation moves on: the same command an hour later is a
+ * different act and deserves a fresh look. Five minutes is long enough to
+ * catch the repeats inside one task and short enough that a stale answer
+ * cannot answer for a later one.
+ *
+ * **The configuration decides.** The user writes the lifetime they want, and
+ * the entry lives exactly that long.
  */
 export const CACHE_TTL_MS = 300_000
 
 /**
+ * The shortest lifetime an entry may have.
+ *
+ * **Zero would mean every entry is dead on arrival**, which is a cache that
+ * never hits. A second is below the granularity that matters.
+ */
+export const MIN_TTL_MS = 30_000
+
+/**
  * The threshold a session runs with.
  *
- * **The configuration is clamped, not trusted.** A number outside the range
- * is a typo or a mistake, and it is brought back inside instead of being
- * allowed to make the cache match everything or nothing.
+ * **The configuration is the threshold.** A value outside the range of a
+ * similarity - above one, or not a number at all - falls back on the default,
+ * because a threshold of two makes the cache match nothing and a threshold of
+ * zero makes it match everything.
  */
 export function resolveSimilarityThreshold(value?: number): number {
   if (typeof value !== "number" || Number.isNaN(value)) return SIMILARITY_THRESHOLD
-  if (value < MIN_SIMILARITY_THRESHOLD) return MIN_SIMILARITY_THRESHOLD
+  if (value <= 0) return SIMILARITY_THRESHOLD
   if (value > 1) return 1
   return value
 }
@@ -147,13 +144,13 @@ export function resolveSimilarityThreshold(value?: number): number {
 /**
  * How long a cached verdict stays usable.
  *
- * **A configuration below the floor is lifted to it.** Zero would mean every
- * entry is dead on arrival, which is a cache that never hits.
+ * **The configured lifetime is the lifetime.** Only a value that cannot be a
+ * lifetime at all - not a number, or shorter than the floor - is replaced.
  */
 export function resolveTtl(value?: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return CACHE_TTL_MS
-  if (value < 30_000) return 30_000
-  return Math.min(value, CACHE_TTL_MS)
+  if (value < MIN_TTL_MS) return MIN_TTL_MS
+  return value
 }
 
 /**
