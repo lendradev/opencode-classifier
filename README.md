@@ -403,6 +403,36 @@ bun test
 bun run build
 ```
 
+### Update the deployed plugin
+
+`scripts/update.sh` checks the sources against an integrity manifest, builds,
+deploys, and verifies the deployed copy:
+
+```sh
+scripts/update.sh            # check, build, deploy, verify
+scripts/update.sh --check    # check only
+```
+
+**The manifest is the point.** The repository is open source, so a commit from
+the community is code that runs on this machine. `scripts/integrity.sha256`
+holds the sha256 of every file the plugin is built from, and the script
+refuses to deploy when a hash moved or when a file is missing from the
+manifest.
+
+**The trusted copy lives outside the repository.** A manifest kept only in the
+repository is rewritten by whoever rewrote the code, so the check would bless
+the change it was meant to catch. The trusted copy is in
+`~/.cache/opencode-classifier/trust/`, and it is only rewritten by
+`--refresh`, which is a human decision made after reading the diff:
+
+```sh
+scripts/update.sh --refresh   # after reviewing the diff
+```
+
+The script itself is part of the manifest, and a changed copy of the script
+runs the trusted copy instead - so a commit that tries to turn the check off
+does not get to.
+
 ### End to end
 
 The drivers in `scripts/` exercise the plugin's hooks outside a session, so a
