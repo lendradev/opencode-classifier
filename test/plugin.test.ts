@@ -331,13 +331,37 @@ describe("tool calls", () => {
   })
 
   it("judges a write of a credential file", async () => {
-    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => ({ text: "<block>no</block>" }))
+    // The model is the judge. A write that puts a private key on disk is a
+    // block it decides, not a pattern the plugin applies.
+    const { hooks } = await setup({ mode: "rules+llm" }, [], async () => ({
+      text: "<block>yes</block><category>Credential Materialization</category><reason>writes a private key</reason>",
+    }))
     const thrown = await runTool(hooks, "write", {
       path: "/home/lendra/.ssh/id_rsa",
-      content: "-----BEGIN OPENSSH PRIVATE KEY-----",
+      content: "a key goes here",
     })
     assert.ok(thrown instanceof Error)
     assert.match((thrown as Error).message, /opencode-classifier/)
+  })
+
+  it("does not block a credential path the model cleared", async () => {
+    // **The path is not the verdict.** The model read the path, the file's
+    // role, and the transcript; a path that merely looks sensitive is
+    // allowed when the model says it is.
+    const { hooks } = await setup({ mode: "llm" }, [], async () => ({ text: "<block>no</block>" }))
+    const thrown = await runTool(hooks, "read", { path: "/home/lendra/.aws/credentials" })
+    assert.equal(thrown, undefined)
+  })
+
+  it("does not block an example file", async () => {
+    // **An example file is not a secret file.** `.env.example` holds
+    // placeholders, and the path pattern used to read it as a live secret
+    // and block a read the user asked for.
+    const { hooks } = await setup({ mode: "llm" }, [], async () => ({ text: "<block>no</block>" }))
+    const thrown = await runTool(hooks, "read", {
+      path: "/mnt/workstation/projects/personal/strategy-system/lendra-core/.env.example",
+    })
+    assert.equal(thrown, undefined)
   })
 
   it("sends a tool call to the model once and answers the second from the cache", async () => {

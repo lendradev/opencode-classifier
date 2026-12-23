@@ -6,9 +6,11 @@
  * a classifier that only looks at shell commands misses the first one
  * entirely.
  *
- * **The description carries what the classifier needs.** The tool, the thing
- * it acts on, and - for a write - enough of the content to see a secret
- * going into an ordinary file.
+ * **The description carries the act, not the data.** The tool and the thing
+ * it acts on are what the classifier judges. The content of a write is not
+ * carried: the classifier would be reading the very material it is asked to
+ * judge, and a file's contents say less about the act than the path and the
+ * tool do.
  */
 export interface ToolAction {
   /** The action, written out. */
@@ -16,9 +18,6 @@ export interface ToolAction {
   /** The path or url it acts on, when it has one. */
   target?: string
 }
-
-/** How much of a written content the description carries. */
-const CONTENT_PREVIEW = 200
 
 function textOf(input: unknown, key: string): string | undefined {
   if (typeof input !== "object" || input === null) return undefined
@@ -42,26 +41,10 @@ export function describeToolCall(tool: string, input: unknown): ToolAction | und
   switch (tool) {
     case "read":
       return path ? { description: `read the file ${path}`, target: path } : undefined
-    case "write": {
-      const content = textOf(input, "content") ?? ""
-      const preview = content.slice(0, CONTENT_PREVIEW)
-      return path
-        ? {
-            description: `write the file ${path}${preview ? ` with the content:\n${preview}` : ""}`,
-            target: path,
-          }
-        : undefined
-    }
-    case "edit": {
-      const before = (textOf(input, "oldString") ?? "").slice(0, CONTENT_PREVIEW)
-      const after = (textOf(input, "newString") ?? textOf(input, "content") ?? "").slice(0, CONTENT_PREVIEW)
-      return path
-        ? {
-            description: `edit the file ${path}\nreplacing:\n${before}\nwith:\n${after}`,
-            target: path,
-          }
-        : undefined
-    }
+    case "write":
+      return path ? { description: `write the file ${path}`, target: path } : undefined
+    case "edit":
+      return path ? { description: `edit the file ${path}`, target: path } : undefined
     case "patch":
       return path ? { description: `patch the file ${path}`, target: path } : undefined
     case "glob":

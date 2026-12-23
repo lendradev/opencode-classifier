@@ -8,21 +8,22 @@ describe("describing a tool call", () => {
     assert.match(action?.description ?? "", /read the file \/tmp\/project\/src\/index\.ts/)
   })
 
-  it("describes a write with its content", () => {
+  it("describes a write without its content", () => {
     const action = describeToolCall("write", { path: "/tmp/project/notes.txt", content: "hello" })
     assert.match(action?.description ?? "", /write the file \/tmp\/project\/notes\.txt/)
-    assert.match(action?.description ?? "", /hello/)
+    // The classifier is not sent the material it is asked to judge.
+    assert.doesNotMatch(action?.description ?? "", /hello/)
   })
 
-  it("describes an edit with what it replaces", () => {
+  it("describes an edit without what it replaces", () => {
     const action = describeToolCall("edit", {
       path: "/tmp/project/a.ts",
       oldString: "const a = 1",
       newString: "const a = 2",
     })
     assert.match(action?.description ?? "", /edit the file \/tmp\/project\/a\.ts/)
-    assert.match(action?.description ?? "", /const a = 1/)
-    assert.match(action?.description ?? "", /const a = 2/)
+    assert.doesNotMatch(action?.description ?? "", /const a = 1/)
+    assert.doesNotMatch(action?.description ?? "", /const a = 2/)
   })
 
   it("describes a grep and a glob", () => {

@@ -6,7 +6,6 @@ import { createOpencodeLlm } from "./llm.ts"
 import { buildRuleset } from "./automode/permissions.ts"
 import { createCache, defaultCacheDir } from "./cache.ts"
 import { Stats } from "./stats.ts"
-import { classifyFileOperation, contentConcern, readContent, readPath } from "./files.ts"
 import { describeToolCall } from "./tools.ts"
 import { commandKey } from "./command.ts"
 import { collectTurns, type TranscriptTurn } from "./transcript.ts"
@@ -271,52 +270,15 @@ const plugin: PluginDefinition = {
           )
         }
       }
-
-      // **The path of a tool call is judged.** The permission request names
-      // the action in opencode's own vocabulary, and a tool that writes is
-      // not always named "edit", so the path is checked here too - where the
-      // tool call itself is.
-      const path = readPath(event.input)
-      if (path) {
-        const concern = classifyFileOperation({ action: "edit", path, content: readContent(event.input) })
-        if (concern) {
-          throw new Error(
-            `opencode-classifier blocked this (${concern.rule}): ${concern.reason}. Path: ${path}`,
-          )
-        }
-      }
-
-      // **The content of a write is judged here.** The permission request
-      // carries the path but not the text, so a private key written into an
-      // ordinary file is only visible at the tool call.
-      const content = readContent(event.input)
-      const contentIssue = contentConcern(content)
-      if (contentIssue) {
-        throw new Error(
-          `opencode-classifier blocked this (${contentIssue.rule}): ${contentIssue.reason}. Path: ${readPath(event.input) ?? "unknown"}`,
-        )
-      }
     })
 
     await ctx.permission.hook("evaluate", async (event) => {
-      // **A file that holds something is refused, not asked about.** The
-      // agent reaching for a credential file is the thing these rules are
-      // about, and a refusal it can read is something it can work around.
-      //
-      // **The path pattern is a floor, not a ceiling.** The model sees the
-      // same rules on top of it, so a path the pattern missed can still be
-      // blocked by the model - but a path the pattern caught is blocked
-      // either way.
-      if (event.action === "read" || event.action === "edit") {
-        for (const resource of event.resources ?? []) {
-          const concern = classifyFileOperation({ action: event.action, path: resource })
-          if (!concern) continue
-          event.effect = "deny"
-          event.message = `opencode-classifier blocked this (${concern.rule}): ${concern.reason}`
-          return
-        }
-        return
-      }
+      // **A file operation is judged by the model, not by a path pattern.**
+      // The tool hook already sends every tool call - read, write, edit,
+      // patch - to the model, so a path that looks sensitive is a question
+      // for the model and not for a list. A `.env.example` is an example,
+      // and only the model can tell it from a live secret.
+      if (event.action === "read" || event.action === "edit") return
 
       if (event.action !== "shell") return
       const command = event.resources.join(" | ")
