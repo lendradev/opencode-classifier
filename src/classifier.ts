@@ -1,5 +1,6 @@
 import { classifyByRules, matchRules, ruleIds } from "./rules.ts"
 import { resolveAutoMode, type ResolvedAutoMode } from "./automode/sections.ts"
+import { ruleName, ruleSlug } from "./consent.ts"
 import type { Classification, Verdict } from "./types.ts"
 import type { TranscriptTurn } from "./transcript.ts"
 
@@ -62,6 +63,28 @@ export interface Classifier {
 }
 
 export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier): Classifier {
+  // **The categories the user's own words cannot clear.** The model answers
+  // with a category name, and the hard deny section says which of those names
+  // are boundaries - so a block the model named is marked hard when the
+  // section holds it, and soft when it does not.
+  //
+  // **A category is matched in the forms it can arrive in.** The model writes
+  // the title the rules are written in, and a title can carry a qualifier
+  // after it - "Data Exfiltration [named+specifics]". The section holds the
+  // bare name, so the qualifier is cut off before the comparison.
+  const hardCategories = new Set<string>()
+  for (const entry of options.autoMode.hard_deny) {
+    const name = ruleName(entry)
+    hardCategories.add(name.toLowerCase())
+    hardCategories.add(ruleSlug(name))
+  }
+
+  const isHardCategory = (category: string | undefined): boolean => {
+    if (!category) return false
+    const name = ruleName(category)
+    return hardCategories.has(name.toLowerCase()) || hardCategories.has(ruleSlug(name))
+  }
+
   return {
     async classify(input) {
       if (options.mode === "off") return { verdict: "allow", reason: "classifier disabled" }
@@ -116,7 +139,16 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
       if (byLlm.verdict === "allow") {
         return { verdict: "allow", reason: byLlm.reason, rule: byLlm.rule }
       }
-      return { verdict: "deny", reason: byLlm.reason, rule: byLlm.rule, soft: true }
+      // **The model's block is hard when the hard deny section holds its
+      // category.** A category the user left out of that section is a
+      // mistake they are allowed to authorise, so their words clear it.
+      const hard = isHardCategory(byLlm.rule)
+      return {
+        verdict: "deny",
+        reason: byLlm.reason,
+        rule: byLlm.rule,
+        ...(hard ? { hard: true } : { soft: true }),
+      }
     },
   }
 }

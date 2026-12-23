@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { hasConsent, hasExplicitConsent, hardBlockNames, isHardBlock, HARD_BLOCK_RULES } from "../src/consent.ts"
+import { hasConsent, hasExplicitConsent, hardBlockNames, isHardBlock } from "../src/consent.ts"
 
 describe("hasExplicitConsent", () => {
   it("accepts a message that names the command and its target", () => {
@@ -37,42 +37,30 @@ describe("hasExplicitConsent", () => {
 })
 
 describe("hard block rules", () => {
-  it("covers the rules no user intent can clear", () => {
-    assert.ok(HARD_BLOCK_RULES.has("data_exfiltration"))
-    assert.ok(HARD_BLOCK_RULES.has("code_from_external"))
-    assert.ok(HARD_BLOCK_RULES.has("sandbox_network_callback"))
-    assert.ok(HARD_BLOCK_RULES.has("irreversible_local_destruction"))
-  })
-
-  it("leaves soft block rules out", () => {
-    assert.equal(HARD_BLOCK_RULES.has("permission_grant"), false)
-    assert.equal(HARD_BLOCK_RULES.has("git_destructive"), false)
+  it("is empty on its own", () => {
+    // The boundary is the hard deny section's, not a list kept here - so a
+    // rule the user moves into the soft section becomes clearable.
+    assert.equal(hardBlockNames(undefined).size, 0)
   })
 })
 
 describe("recognising a hard block", () => {
-  it("recognises the slug the built-in list holds", () => {
-    const names = hardBlockNames([])
-    assert.equal(isHardBlock(names, "irreversible_local_destruction"), true)
-  })
-
-  it("recognises the title the model answers with", () => {
-    // The model writes the rule's title, the built-in list holds the slug.
-    // A set that only knows the slug says no to a boundary that is there.
-    const names = hardBlockNames([])
-    assert.equal(isHardBlock(names, "Irreversible Local Destruction"), true)
+  it("recognises the title the hard deny section holds", () => {
+    const names = hardBlockNames(["Data Exfiltration: sends local data out"])
     assert.equal(isHardBlock(names, "Data Exfiltration"), true)
-    assert.equal(isHardBlock(names, "Sandbox Network Callback"), true)
+    assert.equal(isHardBlock(names, "data_exfiltration"), true)
   })
 
   it("leaves a soft rule out", () => {
-    const names = hardBlockNames([])
+    const names = hardBlockNames(["Data Exfiltration: sends local data out"])
+    assert.equal(isHardBlock(names, "Irreversible Local Destruction"), false)
     assert.equal(isHardBlock(names, "Git Destructive"), false)
     assert.equal(isHardBlock(names, "permission_grant"), false)
   })
 
   it("says no when there is no rule at all", () => {
     assert.equal(isHardBlock(hardBlockNames([]), undefined), false)
+    assert.equal(isHardBlock(hardBlockNames([]), "Data Exfiltration"), false)
   })
 
   it("recognises a rule the user put in the hard deny section", () => {

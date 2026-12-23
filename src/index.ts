@@ -80,6 +80,25 @@ const plugin: PluginDefinition = {
     // section, so a rule the user moves out of it becomes clearable.
     const hardBlock = hardBlockNames(options.autoMode.hard_deny)
 
+    /**
+     * Whether a block is one the user's own words cannot clear.
+     *
+     * **Two sources, because the block can come from two places.** The rule
+     * engine's own pattern says so with the `hard` flag - its patterns are
+     * exact, so a block it decided is a boundary. The model names a category
+     * instead, and that name is a boundary when the hard deny section holds
+     * it.
+     *
+     * **A name alone is not enough.** The same category sits in both
+     * sections for different acts, so a category the model names is only
+     * hard when the hard deny section says it is.
+     */
+    const isHard = (result: Classification): boolean => {
+      if (result.hard) return true
+      if (result.soft) return false
+      return isHardBlock(hardBlock, result.rule)
+    }
+
     // Auto mode is on when the user asked for it. In auto mode a command the
     // classifier cleared runs without a prompt, and a command it could not
     // settle goes to the person.
@@ -157,29 +176,37 @@ const plugin: PluginDefinition = {
     ): Promise<Classification> => {
       const key = verdictKey(sessionID, command)
       const cached = cache.get(key)
+      let result: Classification
+
       if (cached && !bypassCache) {
         // **The verdict was counted when it was made.** This presentation
         // cost no model call, which is what the cache counter counts - the
         // two hooks reach the same command in two shapes, and the second one
         // is answered from the first one's verdict.
         stats.hit(sessionID)
-        return cached
-      }
-      let result: Classification
-      try {
-        const conversation = sessionID ? await turns(sessionID) : undefined
-        result = await classifier.classify({ command, cwd, turns: conversation, sessionID, isAction })
-      } catch (error) {
-        // A classifier that cannot reach its model must not silently allow the command.
-        result = {
-          verdict: "deny",
-          reason: `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        result = cached
+      } else {
+        try {
+          const conversation = sessionID ? await turns(sessionID) : undefined
+          result = await classifier.classify({ command, cwd, turns: conversation, sessionID, isAction })
+        } catch (error) {
+          // A classifier that cannot reach its model must not silently allow the command.
+          result = {
+            verdict: "deny",
+            reason: `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          }
         }
       }
 
       // A command the user explicitly asked for is not blocked, unless it crosses a
       // security boundary that no user intent can authorize.
-      if (result.verdict === "deny" && result.rule && !isHardBlock(hardBlock, result.rule)) {
+      //
+      // **A cached denial is checked for consent too.** The cache remembers the
+      // model's answer, not the user's. A denial made before the user answered
+      // is stale the moment the user answers it, so a cached denial that the
+      // user's own words clear is cleared - otherwise the agent retries the
+      // same command forever and the answer the user already gave is ignored.
+      if (result.verdict === "deny" && result.rule && !isHard(result)) {
         const conversation = sessionID ? await turns(sessionID) : undefined
         if (hasConsent(command, conversation)) {
           // **Consent clears a soft block.** The user asked for the command in
@@ -192,7 +219,10 @@ const plugin: PluginDefinition = {
         }
       }
 
-      cache.set(key, result)
+      // **The cache keeps the model's answer, not the cleared one.** A denial
+      // the user's words cleared must not be stored as a denial, or the next
+      // attempt is answered from it again.
+      if (!cached || cached.verdict !== result.verdict) cache.set(key, result)
       // **The counters know what the verdict was.** The verdict itself is
       // counted once per command; a later presentation of the same verdict
       // from the cache is counted as a hit.
@@ -201,7 +231,9 @@ const plugin: PluginDefinition = {
       // boundary the user's words cannot clear, and a soft one is a
       // destructive mistake the user can clear - two different things to have
       // happened, so they get two counters.
-      stats.record(sessionID, result.verdict, false, result.verdict === "deny" && isHardBlock(hardBlock, result.rule))
+      if (!cached) {
+        stats.record(sessionID, result.verdict, false, result.verdict === "deny" && isHard(result))
+      }
       // **A near match in the semantic cache is a hit too.** The command was
       // never in the map - it was answered from a command that looked like
       // it - so it needs a verdict of its own and a hit of its own.

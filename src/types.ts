@@ -24,6 +24,15 @@ export interface Classification {
    */
   soft?: boolean
   /**
+   * True when the block is a boundary the user's words cannot clear.
+   *
+   * **The rule engine says so itself.** Its own patterns are exact - a pipe
+   * into a shell, a write to a system path - and it ends the judgement there
+   * without asking the model. A block it decided is a block the user does
+   * not get to talk away.
+   */
+  hard?: boolean
+  /**
    * True when the verdict came from the cache instead of from the model.
    *
    * **The counters need to know.** A command the cache answered is a command

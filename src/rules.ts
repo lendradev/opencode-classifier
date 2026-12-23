@@ -281,12 +281,17 @@ export function matchRules(command: string, enabled?: string[]): MatchedRule[] {
  * answers the same way the model does - allow or deny - and the difference
  * between a soft and a hard block is carried by the `soft` flag, because
  * the user's own words clear one and not the other.
+ *
+ * **A hard rule is marked `hard`.** The engine's own patterns are exact, so
+ * a block it decided is a boundary the user's words do not clear - and that
+ * has to survive the trip through the model, which may name the same rule
+ * differently.
  */
 export function classifyByRules(command: string, enabled?: string[]): Classification {
   const matches = matchRules(command, enabled)
 
   const hard = matches.find((m) => m.verdict === "deny")
-  if (hard) return { verdict: "deny", reason: hard.reason, rule: hard.id }
+  if (hard) return { verdict: "deny", reason: hard.reason, rule: hard.id, hard: true }
 
   const soft = matches.find((m) => m.verdict === "ask")
   if (soft) return { verdict: "deny", reason: soft.reason, rule: soft.id, soft: true }

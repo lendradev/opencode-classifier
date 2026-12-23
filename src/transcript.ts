@@ -22,6 +22,54 @@ interface ContextMessage {
 }
 
 /**
+ * The shape of a tool part inside an assistant turn.
+ *
+ * **A question tool's result is the user answering.** The agent asked, and
+ * the answer came back through the tool - so the answer is the user speaking
+ * even though it never became a user message. A turn that carries it is the
+ * only place the answer exists, so it is read from there.
+ */
+interface ToolPart {
+  type?: string
+  name?: string
+  state?: {
+    status?: string
+    input?: { questions?: Array<{ question?: string; header?: string }> }
+    content?: Array<{ type?: string; text?: string }>
+    metadata?: { answers?: unknown }
+  }
+}
+
+/**
+ * The question the agent asked, in the agent's own words.
+ *
+ * **The question is the proposal.** A bare "yes" is a reply to something,
+ * and the question is what it replies to - so the question sits in the
+ * transcript as the agent's prose, right before the answer.
+ */
+function questionText(part: ToolPart): string | undefined {
+  const questions = part.state?.input?.questions
+  if (!Array.isArray(questions) || questions.length === 0) return undefined
+  const text = questions
+    .map((entry) => entry.question ?? entry.header ?? "")
+    .filter((entry) => entry.length > 0)
+    .join("\n")
+  return text.length > 0 ? text : undefined
+}
+
+/** The answer to a question, as the user gave it. */
+function answerText(part: ToolPart): string | undefined {
+  const answers = part.state?.metadata?.answers
+  if (!Array.isArray(answers) || answers.length === 0) return undefined
+  const text = answers
+    .map((answer) => (typeof answer === "string" ? answer : ""))
+    .filter((answer) => answer.length > 0)
+    .join(", ")
+  if (text.length === 0) return undefined
+  return text
+}
+
+/**
  * A turn as the classifier reads it.
  *
  * **A user turn and an assistant turn are not the same kind of evidence.**
@@ -63,6 +111,24 @@ export function collectTurns(context: unknown): TranscriptTurn[] {
     if (message.type === "assistant") {
       for (const text of textsOf(message)) {
         turns.push({ role: "assistant", text })
+      }
+      // **The answer to a question the agent asked is the user speaking.**
+      // The agent asked and the user answered; the answer came back through
+      // the tool rather than as a message, so a transcript that only reads
+      // user messages never sees it - and a user who approved an action in
+      // a question is then ignored by the very classifier meant to honour
+      // that approval.
+      //
+      // **The question is the proposal.** A bare "yes" answers something, and
+      // the question is what it answers - so the question sits in the
+      // transcript as the agent's prose, directly before the answer.
+      for (const part of (message as { content?: ToolPart[] }).content ?? []) {
+        if (part?.type !== "tool") continue
+        if (part.name !== "question") continue
+        const question = questionText(part)
+        if (question) turns.push({ role: "assistant", text: question })
+        const answer = answerText(part)
+        if (answer) turns.push({ role: "user", text: answer })
       }
     }
   }

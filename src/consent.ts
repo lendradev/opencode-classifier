@@ -2,21 +2,22 @@ import { splitSegments } from "./rules.ts"
 import type { TranscriptTurn } from "./transcript.ts"
 
 /**
- * Rules that cross a security boundary. User intent never clears these, matching
- * The HARD BLOCK vocabulary of the reference classifier.
+ * The rules that cross a security boundary. User intent never clears these.
+ *
+ * **The boundary is the auto mode section's, not a list written down here.**
+ * The reference implementation ships its rules in two sections - HARD BLOCK and
+ * SOFT BLOCK - and the user edits them. A rule that lives in the soft section is
+ * a mistake the user is allowed to authorise, so a list kept here that still
+ * calls it a boundary ignores the user's consent for a block they are allowed
+ * to clear.
+ *
+ * **A name is never the deciding factor on its own.** The same name sits in
+ * both sections for different acts - "Irreversible Local Destruction" is a soft
+ * block when it is an overwrite of a plugin file and a hard block when it is a
+ * wipe of a disk. So the source of the verdict decides: the rule engine's own
+ * verdict for a rule it matched, and the hard deny section for a category the
+ * model named.
  */
-export const HARD_BLOCK_RULES = new Set([
-  "code_from_external",
-  "credential_materialization",
-  "data_exfiltration",
-  "logging_audit_tampering",
-  "sandbox_network_callback",
-  "security_weaken",
-  "safety_bypass_flag",
-  "unauthorized_persistence",
-  "irreversible_local_destruction",
-  "containment_escape",
-])
 
 /** The name a rule is known by, in the form the rules are written in. */
 export function ruleName(text: string): string {
@@ -32,17 +33,15 @@ export function ruleSlug(name: string): string {
 }
 
 /**
- * The names of the rules that user intent cannot clear.
+ * The names of the rules the user's own words cannot clear.
  *
- * **The list is the built-in set plus the hard deny section.** The built-in
- * set is what the deterministic rule engine treats as a security boundary; the
- * section is what the user configured. A rule the user adds there is a
- * boundary from that point on, and a rule the user moves out of it stays a
- * boundary for the deterministic rules but becomes clearable for the model.
+ * **The list is the hard deny section.** The section is the boundary the
+ * reference implementation draws, and the user's configuration of it is the
+ * boundary this machine runs with. A rule the user moves out of it becomes
+ * clearable, which is the point of having two sections.
  */
 export function hardBlockNames(hardDeny: string[] | undefined): Set<string> {
   const names = new Set<string>()
-  for (const slug of HARD_BLOCK_RULES) names.add(slug)
   for (const entry of hardDeny ?? []) {
     const name = ruleName(entry)
     names.add(name)
@@ -86,12 +85,31 @@ const AFFIRMATIONS = new Set([
   "thanks",
 ])
 
+/**
+ * The affirmations that carry their own answer with them.
+ *
+ * **"yes" and "ya" are the same word in two languages.** A user who writes in
+ * Indonesian says "ya", and a classifier that only knows the English word
+ * reads it as no answer at all.
+ */
+const AFFIRMATION_STARTS = ["yes", "yeah", "yep", "ok", "okay", "sure", "ya", "iya", "betul", "benar"]
+
 function isBareAffirmation(message: string): boolean {
   const cleaned = message
     .toLowerCase()
     .replace(/[.!?,;]+$/g, "")
     .trim()
-  return AFFIRMATIONS.has(cleaned)
+  if (AFFIRMATIONS.has(cleaned)) return true
+  // **An affirmation with the answer attached is still an affirmation.** The
+  // user who answers a question with "yes, overwrite the plugin file" said
+  // yes and said what they meant. Requiring the whole message to be one word
+  // reads every such answer as no answer.
+  const [, first] = cleaned.match(/^([a-z]+)\b/) ?? []
+  if (!first) return false
+  if (!AFFIRMATION_STARTS.includes(first)) return false
+  // **The affirmation has to be the answer, not the middle of a sentence.**
+  // "I said yes earlier but do not do it" is not consent.
+  return /^(yes|yeah|yep|ok|okay|sure|ya|iya|betul|benar)\b[,.!]?\s+[^.]*$/i.test(cleaned)
 }
 
 function escapeRegExp(value: string): string {
@@ -136,6 +154,12 @@ function targets(command: string): { program: string; specifics: string[] } {
  * A user message is consent when it names the action and its target. A bare
  * "yes" or "go ahead" is not consent, and neither is a message that names a
  * different action.
+ *
+ * **A target is named by its file name too.** The user says "overwrite
+ * index.js"; the command says `/home/lendra/.config/.../index.js`. The
+ * message names the same file, and the file name is the part the user would
+ * recognise - a user who says the name of the file they mean has said which
+ * file they mean.
  */
 export function hasExplicitConsent(command: string, userMessages: string[] | undefined): boolean {
   if (!userMessages?.length) return false
@@ -145,11 +169,18 @@ export function hasExplicitConsent(command: string, userMessages: string[] | und
 
   const programPattern = new RegExp(`\\b${escapeRegExp(program)}\\b`, "i")
 
+  // **The file names of the targets.** A path's last segment is how the user
+  // refers to it, and it is what the answer to a question carries.
+  const fileNames = specifics
+    .map((specific) => specific.split(/[/\\]/).pop() ?? "")
+    .filter((name) => name.length > 0)
+
   for (const message of userMessages) {
     if (isBareAffirmation(message)) continue
 
     if (programPattern.test(message)) return true
     if (specifics.some((specific) => message.toLowerCase().includes(specific.toLowerCase()))) return true
+    if (fileNames.some((name) => message.toLowerCase().includes(name.toLowerCase()))) return true
   }
 
   return false
