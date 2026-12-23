@@ -401,6 +401,40 @@ describe("tool calls", () => {
   })
 })
 
+describe("the classifier is down", () => {
+  it("blocks the command without caching the failure", async () => {
+    // The model was never reached, so there is no answer to keep - and a
+    // cached failure would answer the next attempt from the outage instead
+    // of from the model that is back by then.
+    let calls = 0
+    const { hooks } = await setup({ mode: "llm" }, [], async () => {
+      calls++
+      throw new Error("gateway unreachable")
+    })
+    const command = "cat /tmp/project/a.ts"
+    const first = await runTool(hooks, "shell", { command })
+    assert.ok(first instanceof Error)
+    assert.match((first as Error).message, /could not judge this command/)
+    assert.match((first as Error).message, /try again/)
+
+    // The agent tries again once the classifier is back.
+    const { hooks: hooks2 } = await setup({ mode: "llm" }, [], async () => ({ text: "<block>no</block>" }))
+    const second = await runTool(hooks2, "shell", { command })
+    assert.equal(second, undefined)
+  })
+
+  it("tells the agent to wait rather than that the command was refused", async () => {
+    const { hooks } = await setup({ mode: "llm" }, [], async () => {
+      throw new Error("gateway unreachable")
+    })
+    const thrown = await runTool(hooks, "shell", { command: "rm -rf /" })
+    assert.ok(thrown instanceof Error)
+    // A refusal says the command was judged and found wanting; an outage
+    // says it was never judged.
+    assert.doesNotMatch((thrown as Error).message, /Blocked by opencode-classifier/)
+  })
+})
+
 describe("permission rules", () => {
   it("adds the configured rules to every agent", async () => {
     const agent = { permissions: [] as any[] }

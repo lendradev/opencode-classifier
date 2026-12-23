@@ -38,6 +38,12 @@ export interface LlmClassifier {
 
 export function denialMessage(command: string, result: Classification): string {
   const rule = result.rule ? ` (${result.rule})` : ""
+  // **An outage is not a refusal.** The wording says the command was never
+  // judged, so the agent waits and tries again instead of looking for a way
+  // around a decision nobody made.
+  if (result.unavailable) {
+    return `opencode-classifier could not judge this command, so it was not run: ${result.reason}. Wait for the classifier to come back and try again. Command: ${command}`
+  }
   return `Blocked by opencode-classifier${rule}: ${result.reason}. Command: ${command}`
 }
 
@@ -121,9 +127,15 @@ export function createClassifier(options: ResolvedOptions, llm?: LlmClassifier):
         // **A rule that allowed the command does not allow it now.** The
         // rule said nothing dangerous, not that the command is safe; the
         // model that judges the rest never answered.
+        //
+        // **The answer is marked as an outage, not a judgement.** The flag
+        // keeps the failure out of the cache and tells the agent that what
+        // it is looking at is a missing classifier and not a refused
+        // command - so it waits and tries again instead of looking for
+        // another way around the block.
         const detail = error instanceof Error ? error.message : String(error)
         const reason = `The classifier is currently unavailable, so it could not judge this command. Please try again later. (${detail})`
-        return { verdict: "deny", reason, ...(byRule?.rule ? { rule: byRule.rule } : {}) }
+        return { verdict: "deny", reason, unavailable: true, ...(byRule?.rule ? { rule: byRule.rule } : {}) }
       }
 
       if (!byRule) return byLlm

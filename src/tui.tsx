@@ -51,7 +51,7 @@ const plugin: PluginDefinition = {
       prepend: "sidebar.content",
       render: () => {
         const value = counters()
-        const total = value.allowed + value.denied
+        const total = value.allowed + value.denied + value.unavailable
         if (total === 0) return null
         return (
           <box flexDirection="column" gap={0}>
@@ -61,6 +61,9 @@ const plugin: PluginDefinition = {
             <text fg="red">{`    ⛨ ${value.hardDenied} hard`}</text>
             <text fg="red">{`    ⚠ ${value.softDenied} soft`}</text>
             <text fg="cyan">{`  ⚡ ${value.cached} cached`}</text>
+            {value.unavailable > 0 && (
+              <text fg="yellow">{`  ⏳ ${value.unavailable} classifier down`}</text>
+            )}
           </box>
         )
       },

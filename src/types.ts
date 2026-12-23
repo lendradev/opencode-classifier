@@ -40,6 +40,18 @@ export interface Classification {
    * the cache saved.
    */
   cached?: boolean
+  /**
+   * True when the model could not be reached at all.
+   *
+   * **This is not a verdict about the command.** The classifier never saw the
+   * command, so it has no opinion about it - the command was not judged, and
+   * an unjudged command is not an allowed one.
+   *
+   * **It is not cached.** A judgement that never happened is not a
+   * judgement, and a cached one would answer the next attempt from the
+   * outage instead of from the model that is back.
+   */
+  unavailable?: boolean
 }
 
 export interface ClassifierOptions {

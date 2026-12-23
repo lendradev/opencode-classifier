@@ -190,9 +190,14 @@ const plugin: PluginDefinition = {
           result = await classifier.classify({ command, cwd, turns: conversation, sessionID, isAction })
         } catch (error) {
           // A classifier that cannot reach its model must not silently allow the command.
+          //
+          // **An outage is not a judgement.** The flag says the model was
+          // never reached, so the failure is not cached and the agent is
+          // told to wait rather than told that the command was refused.
           result = {
             verdict: "deny",
-            reason: `classifier unavailable: ${error instanceof Error ? error.message : String(error)}`,
+            reason: `The classifier is currently unavailable, so it could not judge this command. Please try again later. (${error instanceof Error ? error.message : String(error)})`,
+            unavailable: true,
           }
         }
       }
@@ -221,7 +226,12 @@ const plugin: PluginDefinition = {
       // **The cache keeps the model's answer, not the cleared one.** A denial
       // the user's words cleared must not be stored as a denial, or the next
       // attempt is answered from it again.
-      if (!cached || cached.verdict !== result.verdict) cache.set(key, result)
+      //
+      // **An outage is not stored at all.** The model was never reached, so
+      // there is no answer to keep - and a stored failure would answer the
+      // agent's next attempt from the outage instead of from the model that
+      // is back by then.
+      if (!result.unavailable && (!cached || cached.verdict !== result.verdict)) cache.set(key, result)
       // **The counters know what the verdict was.** The verdict itself is
       // counted once per command; a later presentation of the same verdict
       // from the cache is counted as a hit.
@@ -231,7 +241,12 @@ const plugin: PluginDefinition = {
       // destructive mistake the user can clear - two different things to have
       // happened, so they get two counters.
       if (!cached) {
-        stats.record(sessionID, result.verdict, false, result.verdict === "deny" && isHard(result))
+        // **An outage is counted apart.** The model was never reached, so
+        // there is no verdict to record - and a number that says "the
+        // classifier refused this" must not quietly include the calls the
+        // classifier never saw.
+        if (result.unavailable) stats.outage(sessionID)
+        else stats.record(sessionID, result.verdict, false, result.verdict === "deny" && isHard(result))
       }
       // **A near match in the semantic cache is a hit too.** The command was
       // never in the map - it was answered from a command that looked like
@@ -265,9 +280,7 @@ const plugin: PluginDefinition = {
       if (action) {
         const result = await classify(action.description, undefined, event.sessionID, false, true)
         if (result.verdict === "deny") {
-          throw new Error(
-            `Blocked by opencode-classifier${result.rule ? ` (${result.rule})` : ""}: ${result.reason}. Action: ${action.description}`,
-          )
+          throw new Error(denialMessage(action.description, result))
         }
       }
     })

@@ -28,10 +28,18 @@ export interface Counters {
   hardDenied: number
   /** Blocks the user's own words can clear - a destructive mistake. */
   softDenied: number
+  /**
+   * Commands the classifier never judged because the model was unreachable.
+   *
+   * **An outage is not a block.** The count is separate so a number that
+   * says "the classifier refused this" does not quietly include the calls
+   * the classifier never saw.
+   */
+  unavailable: number
 }
 
 export function emptyCounters(): Counters {
-  return { allowed: 0, denied: 0, cached: 0, hardDenied: 0, softDenied: 0 }
+  return { allowed: 0, denied: 0, cached: 0, hardDenied: 0, softDenied: 0, unavailable: 0 }
 }
 
 /**
@@ -48,6 +56,7 @@ function mergeCounters(left: Counters, right: Counters): Counters {
     cached: Math.max(left.cached, right.cached),
     hardDenied: Math.max(left.hardDenied, right.hardDenied),
     softDenied: Math.max(left.softDenied, right.softDenied),
+    unavailable: Math.max(left.unavailable, right.unavailable),
   }
 }
 
@@ -183,6 +192,21 @@ export class Stats {
       else counters.softDenied++
     }
     if (cached) counters.cached++
+    this.dirty.add(sessionID)
+    this.schedule()
+  }
+
+  /**
+   * Records a command the classifier never judged.
+   *
+   * **The model was not reached, so there is no verdict to count.** The
+   * outage gets its own counter - a number that says the classifier was
+   * down is not a number that says the classifier blocked something.
+   */
+  outage(sessionID: string | undefined) {
+    const counters = this.counters(sessionID)
+    if (!counters || !sessionID) return
+    counters.unavailable++
     this.dirty.add(sessionID)
     this.schedule()
   }
